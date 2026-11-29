@@ -51,6 +51,8 @@ here.
 | U-026 | 2026-11-11 | Barcode label: the date no longer runs into the barcode ("Best By :" over the date) | **Live**: `.exe` installed 2026-11-11 15:11 (GitHub build of `401bd8b`) | `git revert` the U-026 commit |
 | U-027 | 2026-11-11 | Main label follows the label roll (3-inch roll → Enter / queue print Combined) | **Live**: `.exe` installed 2026-11-11 16:26 (GitHub build of `3443477`); the store's Settings were on the 2.25 × 3.00 roll by 2026-11-17 | Settings → Label roll → 2.25 × 1.25 |
 | U-028 | 2026-11-17 | Sideways label for 16 oz containers: 3.00 wide × 2.25 tall on the same 3-inch roll | **Installed**: `.exe` installed 2026-11-17 (GitHub build of `59306f7`); Settings still on "upright", sideways not yet printed or scanned | Settings → Label roll → 2.25 × 3.00 roll, upright |
+| U-029 | 2026-11-29 | Link to the store's own POS: prints reported, prices from the POS, the fridge on the card, "Print again (do not count)" | **Branch `pos-link` only**: not merged, not installed, never run against the real POS or by a person | Never paired = off. Paired: Settings → Link to the POS… → Remove the link |
+| —     | 2026-11-29 | Database schema v3 (for U-029)            | With U-029 | See U-029, "Database" |
 
 "Not yet built" means the source is changed but `AaojeeLabels.exe` hasn't been rebuilt with it.
 Update the status to **Live** once the new build is in use at the store.
@@ -1500,6 +1502,193 @@ of `59306f7` (all tests and the build passed) was downloaded and installed. The 
 and the products and print history are unchanged. Settings were left on "2.25 × 3.00 roll,
 upright". **Still to do at the store:** choose the sideways roll in Settings, Test Print,
 print one combined label, and scan both at the register.
+
+---
+
+### U-029 — Link to the store's POS
+
+**Status: on the branch `pos-link`, not merged.** Written on a PC without Python, so
+nothing here was run by hand: the automatic tests on GitHub are the only running it has
+had. The window parts were never looked at by a person. It has never talked to the real
+POS. See "Not tested" below before installing it.
+
+**Why (owner, 2026-11-28).** The store now has its own POS (the `aaojee-pos` project),
+which can answer other PCs on the store's network. The owner asked for the label PC to
+tell it what is printed, so the POS knows how many containers of each dish were made, and
+for the price of a dish to be kept in one place, the POS. This reverses three things the
+handoff document lists as never to be built ("No POS integration", "No inventory", "No
+network"); that list was written when the POS was the old closed one.
+
+What the POS expects and answers is written down in the POS project:
+`docs/label-link.md` (the authority for everything below) and
+`docs/discovery/label-maker.md`.
+
+**The one rule above all the others.** Printing never waits for the POS and never fails
+because of it. POS off, unplugged, slow, giving a wrong answer, this PC no longer
+accepted: labels print exactly as before, and what could not be sent is sent later.
+Everything that talks to the POS runs on a background thread; the print path only reads
+what is already in memory.
+
+**Off unless paired.** A program that was never paired makes no request, starts no
+thread, writes no file and shows nothing new except one menu entry (Settings → Link to
+the POS…). The two new database columns are added either way (see "Database").
+
+**What it does once paired.**
+
+1. **Pairing, once** (Settings → Link to the POS…, behind the manager PIN). The person
+   types the main register's address and the 8-digit code its screen shows for ten
+   minutes. The program reads the certificate the register shows, takes its SHA-256
+   fingerprint, and sends a proof that it knows the code and saw that certificate
+   (HMAC-SHA256, the code as the key, the fingerprint as the message). The code itself
+   is never sent. The register answers with a key. From then on every request goes to
+   that address with the key, and **only if the certificate's fingerprint is the one
+   kept**: the register's certificate is its own, so it is not checked by name or by
+   authority. A different certificate gets nothing, not even the key.
+2. **After every print**, in the background, the print history rows not yet sent go to
+   the POS (`POST /v1/labels/prints`, 500 at a time). Every row is sent as it is; the POS
+   decides which are containers of a dish. Rows are marked sent
+   (`print_history.sent_at`) only when the POS answered for them. Anything else leaves
+   them waiting; they are tried again after the next print and every 3 minutes.
+3. **"Print again (do not count)"**: a tick box beside Test Print, for a label that tore
+   or smudged. The next print is stored with `reprint` = 1, which the POS does not
+   count. The tick is for one print: it clears itself after that print and when another
+   product is opened. The Print Queue and Test Print are never reprints.
+4. **The price lives in the POS.** For a product the POS knows, the POS's price is the
+   one on the label, the preview, the card ("$4.49 (POS price)"), the product list and
+   the print history. On the Edit Products screen the price box is read-only with "The
+   price comes from the POS." The last price given is kept on this PC; when the POS
+   cannot be reached it is still printed, and the card says "(last POS price: POS not
+   reached)". Prices are asked for when the program starts, when a product is opened,
+   and every 3 minutes.
+5. **The fridge.** The card of the selected dish shows "In the fridge: 7 left · take
+   out today: 3" as the POS has it (`GET /v1/dishes`). Nothing is shown when the POS
+   cannot be reached or its last answer is more than 10 minutes old.
+
+**Decisions made here that the owner may want different.**
+
+- **History from before pairing is never sent.** At the first pairing the newest print
+  id is written down (`send_after_id`) and only later prints are sent, so the POS does
+  not take months of old labels as stock. Old rows are not touched. If this PC is paired
+  *again* without the link having been removed (the register refused its key, or got a
+  new certificate), the prints made in between are still waiting and **are** sent. After
+  "Remove the link", prints waiting are dropped and a later pairing starts counting
+  afresh.
+- **Where the key is kept:** `pos_link.json` beside the program, as plain text (like
+  `settings.json`; not in Git, see `.gitignore`). Anyone who can copy the program folder
+  can copy the key. It is in its own file, not in `settings.json`, so copies of the
+  settings made for other reasons do not carry it, and not in `products.db`, so File →
+  Export never carries it. The kept prices and the highest print id sent are in
+  `pos_link_cache.json`.
+- **"Before a print"** in the POS document is read as: the newest price *already known*
+  is applied at the moment of printing. The program does not ask and wait at that
+  moment, because printing must never wait. A price changed at the POS therefore reaches
+  the labels when the product is next opened (if the POS answers before Enter is
+  pressed) or within 3 minutes.
+- **The product's own price is not overwritten.** The POS's price is shown and printed,
+  but Save does not write it into the product, so removing the link brings the old
+  prices back. Tools → Change Prices… still changes those own prices, which are not
+  printed for products the POS knows.
+- **Not taken from the POS:** the price of an item the POS sells **by weight** (its
+  price there is per pound, not for the package) and of an item whose POS price is
+  **0.00**. Those keep this program's own price and an editable box.
+- **A product with no price of its own** that the POS knows now prints the POS's price.
+- **The fridge is on the card, not in the product list.** The list has no room for
+  another column without cutting off names. Only the selected dish's figures are shown.
+  A dish the POS does not list shows "In the fridge: none".
+- **Print ids never repeat.** The POS takes each print id once. File → Restore from
+  Backup winds the id counter back, and the next prints would repeat ids the POS has
+  seen and be silently ignored. The highest id sent is therefore also kept outside the
+  database, and the counter (`sqlite_sequence`) is moved up to it at start and after a
+  restore. Only the counter is changed, never a row.
+- **Pairing waits for the POS** (at most about 16 seconds, the window not responding
+  meanwhile). It is the only thing that does.
+- **Wording on screen:** "Link to the POS…", "Print again (do not count)", "(POS
+  price)", "(last POS price: POS not reached)", "The price comes from the POS.", "In the
+  fridge: 7 left · take out today: 3". All in `app_window.py` and `pos_link_window.py`.
+
+**Database (schema v3).** Two columns are added to `print_history`, the same way
+columns were added to `products` for schema v2: `sent_at TEXT` (NULL = not sent) and
+`reprint INTEGER NOT NULL DEFAULT 0`. Nothing is rewritten or dropped. The first time the
+new program opens the store's database it saves `backups/premigration_v3_<timestamp>.db`
+first. The older program opens a v3 database without trouble (it does not look at the
+new columns).
+
+**Files.**
+- `source/pos_link.py` (**new**, no window code, standard library only): `PosLink`
+  (`pair()`, `unpair()`, `send_prints()`, `refresh_prices()`, `price_for()`,
+  `refresh_dishes()`, `dish_for()`, `protect_print_ids()`, the worker: `start()`,
+  `poke()`, `run_jobs()`), `https_request()` (the one function that touches the
+  network), `pairing_proof()`, `print_payload()`, `clean_address()`.
+- `source/pos_link_window.py` (**new**): `PosLinkDialog`.
+- `source/app_window.py`: the "link to the POS" block of `_pos_…` methods, each of which
+  catches its own errors; one call each in `__init__`, `_load_product()`,
+  `_clear_form()`, `_update_card()`, `_on_save()`, `_print_product()`,
+  `_print_label_type()`, `print_queue_items()`, `_on_restore()`, `_on_close()`; the
+  price column of the list; the tick box beside Test Print; the menu entry.
+- `source/database.py`: `_ADDED_HISTORY_COLUMNS`, `_init_db()`, `log_print()`
+  (`reprint`), `SCHEMA_VERSION = 3`.
+- `tests/test_pos_link.py`, `tests/test_pos_link_gui.py`, `tests/pos_fake.py` (**new**);
+  `tests/helpers.py` (the new window's message boxes are answered by the test).
+- `.gitignore`: `pos_link.json`, `pos_link_cache.json`.
+- `USER_GUIDE.txt`: "LINK TO THE POS".
+
+**Labels.** No label changed: the "labels unchanged" check passes without
+`[label change]`. `label_renderer.py` and `barcode_engine.py` were not touched.
+
+**Tested (automatic, on GitHub; the POS is played by `tests/pos_fake.py`).**
+- The proof against a vector computed outside the program; the fingerprint; the address
+  and code as typed.
+- The request for a print: field names exactly as the POS document gives them.
+- Pairing: what is kept, a wrong code, nobody at the address, something that is not the
+  register; history from before pairing never sent; pairing again sends what waited;
+  removing the link.
+- Prints: marked sent only when answered; no answer, an error, or an answer that is not
+  the POS's leaves them waiting; 500 at a time; a row sent twice is taken once; a
+  restored backup never repeats an id.
+- Prices: kept, used when the POS cannot be reached, kept over a restart; a code the POS
+  forgets; by-weight and 0.00 items; 2,000 codes at a time.
+- The fridge: shown only while the POS answers; an old answer is not shown.
+- The worker: a print's poke comes back at once while the POS is slow; unsent rows are
+  tried again by themselves; a fault does not stop it.
+- Not paired: not one request, no thread, no file.
+- The two columns: added once with a copy saved first; an older backup put back gets
+  them too.
+- **Real HTTPS on the test machine** (`TestRealHttps`): a certificate made for the run;
+  the right fingerprint gets the key and the request; **a wrong fingerprint is refused
+  before anything is sent**; pairing and a print end to end.
+- The real window (`test_pos_link_gui.py`): not paired, nothing shows or runs; pairing
+  and removing the link in the window; the POS's price shown, printed and recorded; a
+  price changed at the POS; POS out of reach, printing goes on with the last price and
+  no message; "Print again"; the queue; Save keeps the product's own price.
+- Full suite: 169 tests (118 before, 51 new).
+
+**Not tested. Nobody has done any of this.**
+- **The real POS.** Every test uses a stand-in written from the POS's documents and
+  code. The first real pairing is the first time the two programs meet.
+- **A person at the screen.** The new window, the tick box beside Test Print, the note
+  under the price box and the longer lines on the card have been checked by tests for
+  what they say, not for how they look or whether they fit on the store's screen.
+- **The built `.exe`.** GitHub builds it, but the tests run the source, not the `.exe`.
+  That the `.exe` can make an HTTPS connection has not been checked.
+- A real network: a slow or dropping connection, a firewall on the POS PC.
+
+**Before pairing at the store** (the POS document, section 5): the two programs must
+agree on what each code means. In September 23 label codes meant a different product in
+the POS and 103 prices differed (U-021). Once paired, the POS's price is the one printed
+for every code it knows, right or wrong. Export the label PC's database, have the
+differences listed against the POS's item file, and decide each one first.
+
+**First day checks, when it is installed and paired.**
+- Print one label with the POS switched off or unplugged: it prints at once.
+- Print a dish label; at the POS, Menu > Reports > Dishes shows it.
+- Tick "Print again (do not count)", print: the POS's count does not move.
+- Change a dish's price at the POS, open the dish here: the card shows the new price.
+- Settings → Link to the POS… says "Every print has been sent."
+
+**Turn off.** Settings → Link to the POS… → Remove the link… The program is then as it
+was. Or switch the label PC off at the main register (the program says "Pair again" in
+that window and goes on printing). To take the code out: `git revert` the U-029
+commits; the database can stay as it is.
 
 ---
 

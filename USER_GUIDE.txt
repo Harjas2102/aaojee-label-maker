@@ -427,6 +427,64 @@ RESTORE FROM BACKUP
   pick is not a products database, nothing is changed.
 
 ----------------------------------------------------------------
+LINK TO THE POS (optional)
+----------------------------------------------------------------
+
+The program can be linked to the store's POS (the main register).
+Until it is linked, nothing in this section applies and the
+program works as it always has.
+
+WHAT THE LINK DOES
+  • Every label printed is reported to the POS, which counts how
+    many containers of each dish were made.
+  • For a product the POS knows, the price printed is the POS's
+    price.  Change a dish's price at the POS, not here.
+  • The card of the selected dish shows what the POS has in the
+    fridge, e.g. "In the fridge: 7 left · take out today: 3".
+
+  Printing never waits for the POS.  If the POS is off or cannot
+  be reached, labels print as always (with the last price the POS
+  gave; the card says "last POS price: POS not reached"), the
+  fridge line is left blank, and the prints are reported later by
+  themselves.
+
+LINKING (once)
+  First make sure the barcode numbers and prices in this program
+  and in the POS agree — once linked, the POS's price is printed
+  for every barcode number it knows.
+  1. At the main register: Menu > Settings > Phones and devices >
+     Pair the label PC.  It shows its address and an 8-digit code
+     for ten minutes.
+  2. Here: Settings → Link to the POS…  Type the address and the
+     code, click Pair.  It takes a few seconds.
+  Labels printed before that moment are never reported; counting
+  starts with the next print.
+
+PRINT AGAIN (DO NOT COUNT)
+  When a label tore or smudged and you print it again, tick
+  "Print again (do not count)" (beside Test Print) first.  The POS
+  then does not count it as another container.  The tick is for
+  one print and clears itself.  It is only shown while linked.
+
+PRICES WHILE LINKED
+  On the Edit Products screen the Price box of a product the POS
+  knows cannot be typed in; it says "The price comes from the
+  POS."  Products the POS does not know, items the POS sells by
+  weight, and items with no price in the POS keep the price typed
+  here.
+
+IS IT WORKING?
+  Settings → Link to the POS… shows when the POS last answered and
+  how many prints are waiting to be sent.  If it says "Pair
+  again", the label PC was switched off at the main register or
+  the register was replaced: pair again as above (the prints made
+  in between are then reported).
+
+REMOVING THE LINK
+  Settings → Link to the POS… → Remove the link…  The program
+  goes back to its own prices and reports nothing.
+
+----------------------------------------------------------------
 MOVING TO A NEW PC
 ----------------------------------------------------------------
 
@@ -435,6 +493,10 @@ MOVING TO A NEW PC
      products.db
      settings.json
      print_queue.json   (only there once the queue has been used)
+     pos_link.json, pos_link_cache.json   (only if linked to the
+                         POS: the link moves with them.  Keep
+                         copies of pos_link.json private - it is
+                         this PC's key to the POS)
      data_changes\       (records of one-time data cleanups)
      backups\
 

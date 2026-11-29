@@ -133,7 +133,7 @@ class GuiHarness:
     """
 
     DIALOG_MODULES = ("app_window", "manager_lock", "print_queue", "trash_window",
-                      "price_tools", "print_history")
+                      "price_tools", "print_history", "pos_link_window")
 
     def __init__(self, folder: str, printer_dpi=(203, 203), **settings_overrides):
         import tkinter as tk

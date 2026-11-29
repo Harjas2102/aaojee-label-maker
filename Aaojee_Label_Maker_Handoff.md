@@ -599,6 +599,14 @@ any `.mdb` file. It must:
 
 ## 12. Explicit non-goals — do NOT build these
 
+> **Changed by the owner on 2026-11-28 (U-029).** The first three points below were
+> written when the store's POS was a closed program. The store now runs its own POS, and
+> the owner asked for the label program to be linked to it: prints are reported, a dish's
+> price comes from the POS, and the POS's fridge count is shown. See `UPGRADE_TRACKER.md`,
+> U-029. The link is off until the PC is paired, the label program still keeps no stock
+> or sales itself, and the only network use is that one link on the store's own network.
+> Without pairing, the three points hold exactly as written.
+
 - **No POS integration.** The store's POS is closed and off-limits. The barcode number
   is the sole link. Do not attempt to sync product data with it.
 - **No inventory tracking, sales, or accounting features.** Out of scope.

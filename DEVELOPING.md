@@ -24,6 +24,7 @@ zip-and-flash-drive loop:
 | In Git | Not in Git (see `.gitignore`) |
 |--------|-------------------------------|
 | `source/`, `tests/`, `tools/` | `products.db`, `settings.json`, `print_queue.json`, `backups/`: the **live store data**, which stays on the store PC |
+| | `pos_link.json`, `pos_link_cache.json` (U-029): this PC's **key to the POS** and the prices the POS gave. Never commit them |
 | `build.bat`, `run_tests.bat`, `update_and_build.bat` | `AaojeeLabels.exe`, `source/build/`, `source/dist/` (rebuilt from the code) |
 | Docs: handoff, user guide, build instructions, tracker, this file | `import_source/`, `ingredient_docs/`, `reference_images/` (old-system originals; keep them on the flash drive) |
 | `data_changes/*/` scripts and `changes.csv` logs | `data_changes/*/*.db` copies, `upgrade_snapshots/` (pre-Git safety copies) |
@@ -75,6 +76,8 @@ in LF, on every computer. Don't change that; a `.bat` with the wrong endings sil
 | `tests/test_database.py` | Saving, searching, schema upgrade (with backup), Trash, print and price history, backup / export / restore, backup rotation |
 | `tests/test_modules.py` | Settings, importer, print queue, manager PIN, price rounding, categories |
 | `tests/test_gui.py` | The real window: both screens and the PIN, keyboard printing, scanning, unsaved-changes prompts, editing, duplicate, Trash, printing at printer DPI, print history, preview, price tools, sorting and filters |
+| `tests/test_pos_link.py` | U-029, the link to the POS, with the POS played by `tests/pos_fake.py`: pairing and its proof, what is sent for a print, rows marked sent only when answered, prices kept for when the POS is out of reach, the fridge, the background worker (a print never waits), nothing at all when not paired, the two new `print_history` columns. One class talks real HTTPS to a server on the test machine, with a certificate made for the run by `openssl` (skipped if there is none), to check that a wrong certificate gets nothing |
+| `tests/test_pos_link_gui.py` | U-029 in the real window: not paired, pairing and removing the link, the POS's price shown / printed / recorded, POS out of reach, "Print again (do not count)", the queue, Save |
 
 The tests use `tests/fixtures/products.json`, a copy of the product list taken on 2026-09-17, in
 temporary folders. Its `allergens` were filled in from the U-023 review on 2026-11-11.

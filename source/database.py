@@ -24,6 +24,14 @@ _ADDED_COLUMNS = [
     ("deleted_at", "TEXT"),                       # U-012 Trash (NULL = not deleted)
 ]
 
+# Columns added to print_history after it was first released (U-029, the POS
+# link).  Added the same way; a row printed before they existed has sent_at
+# NULL and reprint 0.
+_ADDED_HISTORY_COLUMNS = [
+    ("sent_at", "TEXT"),                          # when the POS answered for the row (NULL = not sent)
+    ("reprint", "INTEGER NOT NULL DEFAULT 0"),    # 1 = "Print again (do not count)"
+]
+
 ACTIVE = "deleted_at IS NULL"
 
 
@@ -34,7 +42,7 @@ def _now() -> str:
 class Database:
     """Wraps the SQLite products database.  The file lives beside the source."""
 
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3      # 3: print_history.sent_at and .reprint (U-029)
 
     def __init__(self, db_path: str, backup_dir: str | None = None):
         self.db_path = db_path
@@ -71,8 +79,13 @@ class Database:
             have = {r[1] for r in conn.execute("PRAGMA table_info(products)")}
             missing = [(c, decl) for c, decl in _ADDED_COLUMNS if c not in have]
             row_count = conn.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+            # U-029: an existing print_history without the newer columns.  (No
+            # table yet = nothing to add: it is created below with them.)
+            have_history = {r[1] for r in conn.execute("PRAGMA table_info(print_history)")}
+            missing_history = [(c, decl) for c, decl in _ADDED_HISTORY_COLUMNS
+                               if have_history and c not in have_history]
 
-        if missing and row_count and backup_dir:
+        if (missing or missing_history) and row_count and backup_dir:
             os.makedirs(backup_dir, exist_ok=True)
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
             self._copy_to(os.path.join(backup_dir,
@@ -103,7 +116,9 @@ class Database:
                     print_date      TEXT    NOT NULL DEFAULT '',
                     date_line       TEXT    NOT NULL DEFAULT '',
                     printer         TEXT    NOT NULL DEFAULT '',
-                    source          TEXT    NOT NULL DEFAULT ''
+                    source          TEXT    NOT NULL DEFAULT '',
+                    sent_at         TEXT,
+                    reprint         INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_print_history_time
                     ON print_history (printed_at);
@@ -123,6 +138,8 @@ class Database:
                     undone_at       TEXT
                 );
             """)
+            for col, decl in missing_history:
+                conn.execute(f"ALTER TABLE print_history ADD COLUMN {col} {decl}")
             conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
     @contextmanager
@@ -301,6 +318,7 @@ class Database:
         row["product_id"] = entry.get("product_id")
         row["price"] = entry.get("price")
         row["copies"] = int(entry.get("copies") or 1)
+        row["reprint"] = 1 if entry.get("reprint") else 0      # U-029
         cols = list(row)
         with self._connect() as conn:
             conn.execute(

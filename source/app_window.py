@@ -60,6 +60,13 @@ from trash_window import TrashWindow
 from price_tools import PriceChangeDialog, export_price_list
 import importer as mdb_importer
 
+try:                       # U-029: the link to the POS.  If it cannot be loaded the
+    import pos_link        # program is exactly as it was before the link existed.
+    from pos_link_window import PosLinkDialog
+except Exception:
+    pos_link = None
+    PosLinkDialog = None
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Constants
@@ -127,6 +134,10 @@ def _size_sort_key(size: str):
 # After this many minutes with no printing (and no change to the date) the
 # field goes back to today by itself.
 CUSTOM_DATE_MINUTES   = 15
+
+# U-029: how often the window looks at what the POS link has learnt in the
+# background (prices, the fridge).  Only while this PC is paired with the POS.
+POS_LOOK_MS           = 700
 
 PREVIEW_MIN_W         = 300
 PREVIEW_LIMIT_W       = 760
@@ -216,6 +227,19 @@ class AaojeeApp:
         self.print_queue = PrintQueue(os.path.join(app_dir, "print_queue.json"))
         self._queue_window: PrintQueueWindow | None = None
 
+        # U-029: the link to the POS.  It does nothing unless this PC was paired
+        # (Settings → Link to the POS…), and nothing it does is waited for.
+        self.pos = None
+        self._pos_price_active = False     # the open product's price comes from the POS
+        self._pos_seen = (-1, -1)          # what of the link's news the window has shown
+        self._pos_look_job = None
+        try:
+            if pos_link is not None:
+                self.pos = pos_link.PosLink(app_dir, db.db_path,
+                                            code_forms=scanned_code_to_data6)
+        except Exception:
+            self.pos = None
+
         self._setup_window()
         self._build_menu()
         self._build_ui()
@@ -225,6 +249,7 @@ class AaojeeApp:
         self._schedule_date_rollover()
         self._schedule_lock_refresh()
         self.on_print_queue_changed()
+        self._pos_start()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -325,6 +350,8 @@ class AaojeeApp:
         settings_menu.add_command(label="Set / Change Manager PIN…", command=self._on_set_pin)
         settings_menu.add_command(label="Remove Manager PIN…",       command=self._on_remove_pin)
         settings_menu.add_command(label="Lock Now",                  command=self._on_lock_now)
+        settings_menu.add_separator()
+        settings_menu.add_command(label="Link to the POS…",          command=self._open_pos_link)
         menubar.add_cascade(label="Settings", menu=settings_menu)
 
         tools_menu = tk.Menu(menubar, tearoff=0)
@@ -648,8 +675,18 @@ class AaojeeApp:
                                     command=self._open_print_queue, **self._btn_style["queue"])
         self._queue_btn.grid(row=0, column=1, sticky="ew", padx=(3, 0))
 
-        tk.Button(parent, text="Test Print  (1 barcode label, to check it scans)",
-                  command=self._on_test_print, **self._btn_style["test"]).pack(fill=tk.X, pady=(6, 4))
+        test_row = ttk.Frame(parent)
+        test_row.pack(fill=tk.X, pady=(6, 4))
+        self._test_btn = tk.Button(test_row, text="Test Print  (1 barcode label, to check it scans)",
+                                   command=self._on_test_print, **self._btn_style["test"])
+        self._test_btn.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        # U-029: for a label that tore or smudged.  The next print is recorded as a
+        # reprint, which the POS does not count as a container made.  Shown only
+        # while this PC is paired with the POS (see _pos_show_reprint_choice).
+        self._reprint_var = tk.BooleanVar(value=False)
+        self._reprint_check = tk.Checkbutton(
+            test_row, text="Print again (do not count)", variable=self._reprint_var,
+            font=(UI_FONT, 9), bg=self._bg, activebackground=self._bg, cursor="hand2")
 
         self._status_var = tk.StringVar()
         ttk.Label(parent, textvariable=self._status_var, style="Status.TLabel",
@@ -669,12 +706,13 @@ class AaojeeApp:
         parts = []
         if data["size"]:
             parts.append(data["size"])
-        parts.append("no price" if data["price"] is None else f"${data['price']:.2f}")
+        parts.append("no price" if data["price"] is None
+                     else f"${data['price']:.2f}" + self._pos_card_price_words())
         parts.append(f"Barcode {data['barcode_number']}" if data["barcode_number"] else "no barcode")
         self._card_details_var.set("   ·   ".join(parts))
         date_line = format_date_line(data["date_mode"] or "Packed", self._get_pack_date(),
                                      self.settings.bestby_offset_days)
-        self._card_date_var.set(date_line or "No date line")
+        self._card_date_var.set((date_line or "No date line") + self._pos_fridge_words(data))
         self._card_allergens_var.set(contains_line(data["allergens"]))
         problems = label_problems(data)
         warning = ("⚠ Allergen check: " + "  ".join(problems)) if problems else ""
@@ -944,8 +982,15 @@ class AaojeeApp:
         ttk.Label(form, text="Price ($)").grid(row=4, column=2, sticky=tk.W, pady=3, padx=(8, 6))
         self._price_var = tk.StringVar()
         self._price_var.trace_add("write", self._on_form_change)
-        ttk.Entry(form, textvariable=self._price_var, width=10).grid(
-            row=4, column=3, sticky=tk.W, pady=3)
+        price_frame = ttk.Frame(form)
+        price_frame.grid(row=4, column=3, sticky=tk.W, pady=3)
+        self._price_entry = ttk.Entry(price_frame, textvariable=self._price_var, width=10)
+        self._price_entry.pack(anchor=tk.W)
+        # U-029: shown under the box (which is then read-only) while the POS
+        # gives this product's price
+        self._pos_price_note_var = tk.StringVar()
+        self._pos_price_note = ttk.Label(price_frame, textvariable=self._pos_price_note_var,
+                                         style="Hint.TLabel", wraplength=190, justify=tk.LEFT)
 
         # Row 5 — Net Wt (U-008) | Category (U-013)
         ttk.Label(form, text="Net Wt").grid(row=5, column=0, sticky=tk.W, pady=3, padx=(0, 6))
@@ -1026,7 +1071,8 @@ class AaojeeApp:
         for p in products:
             bc_disp = p.get("barcode_number") or ""
             sz_disp = p.get("size") or ""
-            pr_disp = "" if p.get("price") is None else f"{p['price']:.2f}"
+            price = self._list_price(p)
+            pr_disp = "" if price is None else f"{price:.2f}"
             iid = self._tree.insert("", tk.END, values=(p["name"], bc_disp, sz_disp, pr_disp))
             self._tree_id_map[iid] = p["id"]
 
@@ -1052,7 +1098,7 @@ class AaojeeApp:
         elif col == "size":
             key = lambda p: _size_sort_key(p.get("size") or "")
         elif col == "price":
-            key = lambda p: (p.get("price") is None, p.get("price") or 0.0)
+            key = lambda p: (self._list_price(p) is None, self._list_price(p) or 0.0)
         else:
             key = lambda p: (p.get("name") or "").casefold()
         # Sort by name first so equal keys (e.g. same price) stay alphabetical
@@ -1214,6 +1260,7 @@ class AaojeeApp:
         self._notes_var.set(product.get("notes") or "")
         self._status_var.set("")
         self._action_name_var.set(name or "(unnamed)")
+        self._pos_on_product_opened(product)       # U-029 (before the snapshot below)
         self._schedule_preview_update()
         self._take_clean_snapshot()
 
@@ -1228,6 +1275,7 @@ class AaojeeApp:
         self._date_mode_var.set("Best By")
         self._status_var.set("")
         self._action_name_var.set("(none)")
+        self._pos_on_form_cleared()                # U-029
         self._schedule_preview_update()
         self._take_clean_snapshot()
 
@@ -1276,6 +1324,7 @@ class AaojeeApp:
 
     def _on_close(self):
         if self._confirm_unsaved("closing"):
+            self._pos_stop()
             self.root.destroy()
 
     def _collect_form_data(self) -> dict:
@@ -1459,6 +1508,11 @@ class AaojeeApp:
         if self._current_id is None and not data["category"]:
             suggested = suggest_category(data["name"], data["size"], data["date_mode"])
             data["category"] = suggested
+
+        # U-029: a price the POS gives is shown in the price box but is not this
+        # program's to save: the product's own price stays as it was.
+        if self._pos_price_active and self._current_id is not None:
+            data.pop("price", None)
 
         try:
             new_id = self.db.save_product(data)
@@ -1692,9 +1746,10 @@ class AaojeeApp:
 
     def _print_product(self, product: dict, label_type: str, show_flags: dict,
                        printer: str, copies: int, label_size: str | None = None,
-                       source: str = "Print"):
+                       source: str = "Print", reprint: bool = False):
         """Render *product* for *printer*, send *copies* of it, and record the
-        job in Print History (U-009)."""
+        job in Print History (U-009).  *reprint* (U-029): a label printed again,
+        which the POS does not count."""
         size = label_size or self._resolve_label_size(label_type)
         native_dpi = self._print_dpi(printer)
         img = render_label(
@@ -1715,9 +1770,11 @@ class AaojeeApp:
             img = to_monochrome(img)
         print_labels(img, printer, size, copies=copies)
         self._date_last_used = time.monotonic()      # U-022: a picked date is in use
-        self._log_print(product, label_type, size, show_flags, printer, copies, source)
+        self._log_print(product, label_type, size, show_flags, printer, copies, source, reprint)
+        self._pos_after_print()                      # U-029: told in the background, never waited for
 
-    def _log_print(self, product, label_type, label_size, show_flags, printer, copies, source):
+    def _log_print(self, product, label_type, label_size, show_flags, printer, copies, source,
+                   reprint=False):
         date_line = ""
         if label_type != "Ingredient" and show_flags.get("date", True):
             date_line = format_date_line(product.get("date_mode") or "Packed",
@@ -1730,7 +1787,7 @@ class AaojeeApp:
                 "price": product.get("price"), "label_type": label_type,
                 "label_size": label_size, "copies": copies,
                 "print_date": self.print_date_text(), "date_line": date_line,
-                "printer": printer, "source": source,
+                "printer": printer, "source": source, "reprint": bool(reprint),
             })
         except Exception:
             # The labels already printed; a history hiccup must not report a failure.
@@ -1741,6 +1798,10 @@ class AaojeeApp:
         if not self._name_var.get().strip():
             messagebox.showwarning("Print", "No product loaded.  Select a product first.")
             return
+
+        # U-029: the newest price the POS has given is the one printed.  Only what
+        # is already known is used: printing never asks or waits for the POS.
+        self._pos_apply_price()
 
         self._roll_print_date()
         flags = self._build_show_flags()
@@ -1770,12 +1831,16 @@ class AaojeeApp:
             self._preview_type_var.set(label_type)
         self._schedule_preview_update()
 
+        reprint = self._pos_reprint_chosen()         # U-029
         try:
-            self._print_product(self._collect_form_data(), label_type, flags, printer, qty)
+            self._print_product(self._collect_form_data(), label_type, flags, printer, qty,
+                                reprint=reprint)
         except RuntimeError as e:
             messagebox.showerror("Print Error", str(e))
         except Exception as e:
             messagebox.showerror("Print Error", f"Unexpected error: {e}")
+        else:
+            self._pos_reprint_done(reprint)
 
     def _on_test_print(self):
         """Print a single barcode-only label, on the roll in the printer, for POS
@@ -1915,6 +1980,7 @@ class AaojeeApp:
             if not product:
                 notes.append("A deleted product was skipped.")
                 continue
+            product = self._pos_priced(product)      # U-029: the POS's price when it gives one
             types = []
             for lt in LABEL_CHOICES[it["label"]]:
                 if (lt == "Ingredient" and not (product.get("ingredients") or "").strip()
@@ -2191,6 +2257,237 @@ class AaojeeApp:
             self._schedule_preview_update()
 
     # ──────────────────────────────────────────────────────────────────────────
+    # The link to the POS (U-029).  The rules are in pos_link.py; this is only
+    # where the window shows them.
+    #
+    # Two promises kept by every method here:
+    #   * not paired = nothing happens, and the window is exactly as before;
+    #   * nothing raises and nothing waits: a fault in the link, or a POS that
+    #     is off, can never stop or slow a label printing.
+    # ──────────────────────────────────────────────────────────────────────────
+
+    def _pos_paired(self) -> bool:
+        try:
+            return self.pos is not None and self.pos.paired
+        except Exception:
+            return False
+
+    def _pos_start(self):
+        """At start, and after pairing: begin the background work if paired."""
+        try:
+            self._pos_show_reprint_choice()
+            if not self._pos_paired():
+                return
+            self.pos.protect_print_ids()
+            self.pos.start()
+            self.pos.poke("prints", "prices", "dishes")
+            if self._pos_look_job is None:
+                self._pos_look()
+        except Exception:
+            pass
+
+    def _pos_stop(self):
+        try:
+            if self.pos is not None:
+                self.pos.stop()
+        except Exception:
+            pass
+
+    def _pos_look(self):
+        """Every POS_LOOK_MS while paired: show what the background work learnt."""
+        self._pos_look_job = None
+        self._pos_show_news()
+        try:
+            if self._pos_paired():
+                self._pos_look_job = self.root.after(POS_LOOK_MS, self._pos_look)
+        except Exception:
+            pass
+
+    def _pos_show_news(self):
+        """Bring the window up to date with the link (no network in here)."""
+        try:
+            if self.pos is None:
+                return
+            seen = (self.pos.version, self.pos.prices_version)
+            if seen == self._pos_seen:
+                return
+            prices_changed = seen[1] != self._pos_seen[1]
+            self._pos_seen = seen
+            self._pos_apply_price()
+            if prices_changed:
+                self._refresh_product_list(self._search_var.get().strip())
+            self._schedule_preview_update()          # the card: price words, the fridge
+        except Exception:
+            pass
+
+    def _pos_price(self, barcode):
+        """The price the POS last gave for *barcode* (a pos_link.PosPrice), or None."""
+        try:
+            if not barcode or not self._pos_paired():
+                return None
+            return self.pos.price_for(barcode)
+        except Exception:
+            return None
+
+    def _list_price(self, product: dict):
+        """The price shown in the product list: the POS's when it gives one, else
+        the product's own."""
+        found = self._pos_price(product.get("barcode_number"))
+        return found.dollars if found is not None else product.get("price")
+
+    def _pos_priced(self, product: dict) -> dict:
+        """*product* with the POS's price when the POS gives one (else unchanged)."""
+        found = self._pos_price(product.get("barcode_number"))
+        return dict(product, price=found.dollars) if found is not None else product
+
+    def _pos_apply_price(self, product: dict | None = None, loading: bool = False):
+        """For a product the POS knows, the price box shows the POS's price and is
+        read-only; the label, the preview and the card all take it from there.
+        Called when a product is opened, when a newer price has arrived, and just
+        before a print.  Uses only what is already known."""
+        try:
+            if self.pos is None or not (self._pos_price_active or self._pos_paired()):
+                return
+            if product is None and self._current_id is not None:
+                product = self.db.get_product(self._current_id)
+            found = self._pos_price(product.get("barcode_number")) if product else None
+            if found is not None:
+                text = f"{found.dollars:.2f}"
+            elif self._pos_price_active and product is not None:
+                own = product.get("price")           # no longer the POS's: back to its own
+                text = f"{own:.2f}" if own is not None else ""
+            else:
+                text = None
+            if text is not None and self._price_var.get().strip() != text:
+                self._price_var.set(text)
+                if not loading and self._clean_snapshot is not None:
+                    self._clean_snapshot["price"] = text      # not an unsaved change
+            self._pos_price_active = found is not None
+            self._pos_show_price_box(found)
+        except Exception:
+            pass
+
+    def _pos_show_price_box(self, found):
+        if found is None:
+            self._price_entry.state(["!readonly"])
+            self._pos_price_note.pack_forget()
+            return
+        self._price_entry.state(["readonly"])
+        note = ("The price comes from the POS." if self.pos.online
+                else "The last price the POS gave (the POS cannot be reached now).")
+        if not found.still_sold:
+            note += "  The POS marks this item as no longer sold."
+        self._pos_price_note_var.set(note)
+        if not self._pos_price_note.winfo_manager():
+            self._pos_price_note.pack(anchor=tk.W)
+
+    def _pos_card_price_words(self) -> str:
+        try:
+            if not self._pos_price_active:
+                return ""
+            return "  (POS price)" if self.pos.online else "  (last POS price: POS not reached)"
+        except Exception:
+            return ""
+
+    def _pos_fridge_words(self, data: dict) -> str:
+        """What the POS has in the fridge for this dish, for the card.  Nothing
+        when the POS cannot be reached."""
+        try:
+            code = (data.get("barcode_number") or "").strip()
+            if not code or not self._pos_paired() or not self.pos.fridge_known():
+                return ""
+            dish = self.pos.dish_for(code)
+            if dish is None:
+                return "      In the fridge: none" if data.get("date_mode") == "Best By" else ""
+            words = f"      In the fridge: {max(0, dish['left'])} left"
+            if dish["takeOutToday"] > 0:
+                words += f" · take out today: {dish['takeOutToday']}"
+            return words
+        except Exception:
+            return ""
+
+    def _pos_on_product_opened(self, product: dict):
+        try:
+            self._reprint_var.set(False)
+            self._pos_apply_price(product, loading=True)
+            if self._pos_paired():
+                code = (product.get("barcode_number") or "").strip()
+                self.pos.poke("dishes", codes=[code] if code else None)
+        except Exception:
+            pass
+
+    def _pos_on_form_cleared(self):
+        try:
+            self._reprint_var.set(False)
+            self._pos_price_active = False
+            self._pos_show_price_box(None)
+        except Exception:
+            pass
+
+    def _pos_show_reprint_choice(self):
+        """ "Print again (do not count)" is on the Print screen only while paired."""
+        try:
+            if self._pos_paired():
+                if not self._reprint_check.winfo_manager():
+                    self._reprint_check.pack(side=tk.RIGHT, padx=(10, 0), before=self._test_btn)
+            else:
+                self._reprint_var.set(False)
+                self._reprint_check.pack_forget()
+        except Exception:
+            pass
+
+    def _pos_reprint_chosen(self) -> bool:
+        try:
+            return bool(self._pos_paired() and self._reprint_var.get())
+        except Exception:
+            return False
+
+    def _pos_reprint_done(self, reprint: bool):
+        """The tick is for one print: it never stays on by mistake."""
+        try:
+            if reprint:
+                self._reprint_var.set(False)
+                self._status_var.set("Printed again.  The POS does not count these labels.")
+        except Exception:
+            pass
+
+    def _pos_after_print(self):
+        try:
+            if self._pos_paired():
+                self.pos.poke("prints")
+        except Exception:
+            pass
+
+    def _pos_after_restore(self):
+        try:
+            if self._pos_paired():
+                self.pos.protect_print_ids()
+        except Exception:
+            pass
+
+    def _open_pos_link(self):
+        if self.pos is None or PosLinkDialog is None:
+            messagebox.showwarning("Link to the POS",
+                                   "The link to the POS could not be loaded in this build.")
+            return
+        if not self.lock.require(self.root, "Linking to the POS"):
+            return
+        self._open_single("_pos_link_window", PosLinkDialog)
+
+    def pos_pair(self, address: str, code: str):
+        """Pair with the main register (called by the Link to the POS window).
+        Raises pos_link.PosLinkError with words for the person."""
+        self.pos.pair(address, code)
+        self._pos_seen = (-1, -1)
+        self._pos_start()
+
+    def pos_unlink(self):
+        """Remove the link: the window goes back to how it is without one."""
+        self.pos.unpair()
+        self._pos_show_reprint_choice()
+        self._pos_show_news()
+
+    # ──────────────────────────────────────────────────────────────────────────
     # Backup / export / restore
     # ──────────────────────────────────────────────────────────────────────────
 
@@ -2232,6 +2529,7 @@ class AaojeeApp:
             # including edits made since the startup backup.
             self.db.backup(os.path.join(self.app_dir, "backups"))
             self.db.restore_from(src)
+            self._pos_after_restore()                # U-029: print ids never repeat
             messagebox.showinfo("Restore", "Database restored.  Reloading product list.")
             self._clear_form()
             self._refresh_product_list(self._search_var.get().strip())

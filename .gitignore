@@ -5,6 +5,10 @@
 *.db
 /settings.json
 /print_queue.json
+# The link to the POS (U-029): this PC's key to the main register, and the prices it gave.
+# Never commit these, from any folder.
+pos_link.json
+pos_link_cache.json
 backups/
 # Copies of the store PC's files, brought over on a flash drive (U-020)
 september_store_copy/
