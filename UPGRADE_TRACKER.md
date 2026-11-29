@@ -1660,7 +1660,13 @@ new columns).
   and removing the link in the window; the POS's price shown, printed and recorded; a
   price changed at the POS; POS out of reach, printing goes on with the last price and
   no message; "Print again"; the queue; Save keeps the product's own price.
-- Full suite: 169 tests (118 before, 51 new).
+- Full suite: 169 tests (118 before, 51 new). First GitHub run of the branch
+  (46311406215, commit `03edf7f`): all passed, 1 skipped as before (the window-resize
+  test, so the real-HTTPS tests did run), all 7,158 label renders identical, `.exe`
+  built. The `.exe` from that run was not started; its list of contents names the HTTPS
+  parts (`_ssl.pyd`, `libssl`, `libcrypto`) and `pos_link`.
+- The pre-commit check (`.githooks/pre-commit`) could not run where this was written
+  (no Python there); GitHub ran the same tests and the label check.
 
 **Not tested. Nobody has done any of this.**
 - **The real POS.** Every test uses a stand-in written from the POS's documents and

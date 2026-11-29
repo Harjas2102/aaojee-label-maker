@@ -309,7 +309,8 @@ class PosLink:
         self._code_forms = code_forms
         self._now = now or datetime.now
         self._clock = clock or time.monotonic
-        self._lock = threading.RLock()
+        self._lock = threading.RLock()          # what is in memory; never held while a file is written
+        self._file_lock = threading.Lock()      # one writer of the cache file at a time
 
         self._link: dict = _read_json(self._link_path)
         self._cache: dict = _read_json(self._cache_path)
@@ -443,7 +444,7 @@ class PosLink:
             self.no_item = []
             self.version += 1
             self.prices_version += 1
-            self._save_cache()
+        self._save_cache()
         self.stop()
 
     # ── the database (print_history) ──────────────────────────────────────────
@@ -501,10 +502,13 @@ class PosLink:
         with self._db() as conn:
             conn.execute(f"UPDATE print_history SET sent_at = ? WHERE sent_at IS NULL "
                          f"AND id IN ({marks})", (self._stamp(), *ids))
+        newest = max(ids)
         with self._lock:
-            if max(ids) > _whole(self._cache.get("highest_sent_id")):
-                self._cache["highest_sent_id"] = max(ids)
-                self._save_cache()
+            higher = newest > _whole(self._cache.get("highest_sent_id"))
+            if higher:
+                self._cache["highest_sent_id"] = newest
+        if higher:
+            self._save_cache()
 
     def protect_print_ids(self) -> None:
         """Make sure a new print never gets an id the POS has already answered for.
@@ -545,12 +549,18 @@ class PosLink:
 
     def _save_cache(self):
         """Kept prices and the highest id sent.  A failure here loses nothing that
-        cannot be asked again."""
+        cannot be asked again.  Never call this while holding self._lock: the file is
+        written outside it, so the window never waits for the disk to read a price."""
         try:
-            with self._lock:
-                self._cache["prices"] = self._prices
-                self._cache["saved_at"] = self._stamp()
-                _write_json(self._cache_path, self._cache)
+            with self._file_lock:
+                with self._lock:
+                    self._cache["prices"] = self._prices
+                    self._cache["saved_at"] = self._stamp()
+                    text = json.dumps(self._cache, indent=2)
+                tmp = self._cache_path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(text)
+                os.replace(tmp, self._cache_path)
         except OSError as e:
             self.local_problem = f"The kept prices could not be saved ({e})."
 
@@ -685,7 +695,7 @@ class PosLink:
             with self._lock:
                 self.prices_version += 1
                 self.version += 1
-                self._save_cache()
+            self._save_cache()
 
     def price_for(self, code: str) -> PosPrice | None:
         """The price the POS last gave for *code*, or None: not paired, a code the
