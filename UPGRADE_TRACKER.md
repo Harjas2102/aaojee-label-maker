@@ -53,6 +53,7 @@ here.
 | U-028 | 2026-11-17 | Sideways label for 16 oz containers: 3.00 wide × 2.25 tall on the same 3-inch roll | **Installed**: `.exe` installed 2026-11-17 (GitHub build of `59306f7`); Settings still on "upright", sideways not yet printed or scanned | Settings → Label roll → 2.25 × 3.00 roll, upright |
 | U-029 | 2026-11-29 | Link to the store's own POS: prints reported, prices from the POS, the fridge on the card, "Print again (do not count)" | **Branch `pos-link` only**: not merged, not installed, never run against the real POS or by a person | Never paired = off. Paired: Settings → Link to the POS… → Remove the link |
 | —     | 2026-11-29 | Database schema v3 (for U-029)            | With U-029 | See U-029, "Database" |
+| U-030 | 2026-11-29 | Pairing with the POS: a person compares the register's certificate before anything made from the code is sent | With U-029 (**branch `pos-link` only**; the new screen was never looked at by a person) | `git revert` the U-030 commit (not advised: see U-030, "Why") |
 
 "Not yet built" means the source is changed but `AaojeeLabels.exe` hasn't been rebuilt with it.
 Update the status to **Live** once the new build is in use at the store.
@@ -1544,6 +1545,9 @@ the POS…). The two new database columns are added either way (see "Database").
    that address with the key, and **only if the certificate's fingerprint is the one
    kept**: the register's certificate is its own, so it is not checked by name or by
    authority. A different certificate gets nothing, not even the key.
+   **Changed by U-030:** the proof is no longer sent straight away. The window first
+   shows how the certificate begins, and a person compares it with the register's
+   screen.
 2. **After every print**, in the background, the print history rows not yet sent go to
    the POS (`POST /v1/labels/prints`, 500 at a time). Every row is sent as it is; the POS
    decides which are containers of a dish. Rows are marked sent
@@ -1601,7 +1605,8 @@ the POS…). The two new database columns are added either way (see "Database").
   database, and the counter (`sqlite_sequence`) is moved up to it at start and after a
   restore. Only the counter is changed, never a row.
 - **Pairing waits for the POS** (at most about 16 seconds, the window not responding
-  meanwhile). It is the only thing that does.
+  meanwhile). It is the only thing that does. (Since U-030 that is two waits of at most
+  8 seconds each, one before the question and one after it.)
 - **Wording on screen:** "Link to the POS…", "Print again (do not count)", "(POS
   price)", "(last POS price: POS not reached)", "The price comes from the POS.", "In the
   fridge: 7 left · take out today: 3". All in `app_window.py` and `pos_link_window.py`.
@@ -1695,6 +1700,131 @@ differences listed against the POS's item file, and decide each one first.
 was. Or switch the label PC off at the main register (the program says "Pair again" in
 that window and goes on printing). To take the code out: `git revert` the U-029
 commits; the database can stay as it is.
+
+---
+
+### U-030 — Pairing with the POS: the certificate is compared by a person first
+
+**Status: on the branch `pos-link` with U-029, not merged.** Like U-029 it was written
+on a PC without Python: the automatic tests on GitHub are the only running it has had,
+nobody has looked at the new screen, and it has never talked to the real POS.
+
+**Why (the POS project, `docs/decisions/016-the-store-service.md`, section 6, found
+2026-11-29).** As U-029 was first built, Pair asked "who is there?", took the
+fingerprint of whatever certificate answered, and at once sent the proof of the 8-digit
+code made with that fingerprint. The code itself never crossed the network, but a proof
+can be tried against all hundred million codes in seconds. So someone already on the
+store's network, answering in the register's place at the minute of pairing, could show
+this PC their own certificate, take the proof, work the code out, and pair with the real
+register themselves. The label PC would then be talking to them. Pairing happens a
+handful of times ever, and the fix is cheap: the register's screen already says how its
+certificate begins, so a person compares.
+
+**What it does now.** Pairing is two steps with a person in between.
+
+1. **Pair** (or **Pair again**): the address and the code are checked for bad typing,
+   and this PC asks the address "who is there?" (`GET /v1/hello`, no key). **Nothing
+   made from the code is sent**: the method that does this step is not even given the
+   code.
+2. The window shows, in place of the two boxes:
+
+   > The PC that answered at https://192.0.2.10:8443 shows a certificate that begins:
+   >
+   > **0123 4567 89ab cdef**
+   >
+   > Look at the main register: Menu > Settings > Phones and devices. At the top it says
+   > “Its certificate begins” and then four groups like these.
+   >
+   > **Are these the same?**  [ They are the same ]  [ They are different ]
+   >
+   > Nothing has been sent yet. If they are different, do not go on.
+
+   The digits are written exactly as the register writes them: the first sixteen of
+   the fingerprint, in lower case, in fours with one space between (the POS's
+   `Host.cs`, `ServiceView`, shown by `counter.js` as "Its certificate begins …").
+3. **They are different**: pairing stops. Nothing more is sent and nothing is kept; a
+   link that was already there stays exactly as it was. The window says "Pairing was
+   stopped. Nothing was sent. The address may be wrong, or something other than the
+   main register answered. Check the address and try again."
+4. **They are the same**: only now is the proof sent, and only over a connection to a
+   PC that shows that very certificate (all 64 digits of the fingerprint, not just the
+   sixteen shown). If another certificate answers this time, nothing is sent and the
+   window says "The PC that answered this time did not show the certificate you
+   compared. Nothing was sent. Check the address and try again."
+
+Everything else about the link is as U-029 left it.
+
+**Decisions made here that the owner may want different.**
+
+- **Every pairing is compared, also "Pair again" with the certificate already kept.**
+  It could be argued that a certificate this PC has kept since an earlier pairing needs
+  no second look. It is asked all the same, because the kept fingerprint is only as
+  good as its history: a link made with the first build of U-029 was never compared by
+  anyone, and `pos_link.json` is a plain file. Pairing is rare; one rule ("Pair always
+  asks") is easier to rely on than two.
+- **A wrong code costs a second look.** The register only says the code is wrong after
+  the proof is sent, which is after the comparison. Typing the code again and clicking
+  Pair asks the question again.
+- **The question is in the same window**, not a pop-up, with the digits in large
+  fixed-width type. Neither answer is the default button, and Enter does nothing while
+  the question is open, so a key held down cannot answer for the person. Close (or Esc)
+  while the question is open sends nothing.
+- **The register is often not in sight of the label PC.** The help text in the window
+  and the user guide now say to note how the certificate begins along with the address
+  and the code. It is not a secret; a note or a photo of the register's screen will do.
+- Sixteen digits are compared by eye, as on the iPhone app (`docs/ios-app.md` in the
+  POS project); the connection is then held to all 64.
+
+**Files.**
+- `source/pos_link.py`: `PosLink.look()` (**new**: step 1, returns a `Seen` with
+  `address`, `fingerprint` and `shown`), `PosLink.pair()` (now takes the compared
+  fingerprint and no longer asks "hello" itself; calling it without one is an error),
+  `fingerprint_shown()`, `checked_address()`, `checked_code()`, the sentences
+  `NOT_THE_ONE_COMPARED` and `NOT_COMPARED`.
+- `source/pos_link_window.py`: `PosLinkDialog._pair()` (step 1), `_same()`,
+  `_different()`, the question's frame and wording.
+- `source/app_window.py`: `pos_pair()` passes the compared fingerprint on.
+- `tests/test_pos_link.py`, `tests/test_pos_link_gui.py`, `tests/pos_fake.py`
+  (`FakeRegister.screen_says()`: the register's line, built the way the POS builds it).
+- `USER_GUIDE.txt` ("LINKING"), `DEVELOPING.md` (the test table).
+
+**Labels.** No label changed; `label_renderer.py` and `barcode_engine.py` were not
+touched.
+
+**Tested (automatic, on GitHub).**
+- The digits shown: against fixed examples, in lower case whatever is given, and equal
+  to the stand-in register's "Its certificate begins …" line.
+- The first step sends one request with no body and no key, keeps nothing, writes no
+  file; **"They are different": no proof is sent, the register's code is never tried,
+  `pos_link.json` is not written**, and nothing happens afterwards or after a restart.
+- **A certificate that changes between the look and the proof gets no proof** (the
+  stand-in register, an injected transport that changes it at the second connection,
+  and real HTTPS on the test machine with a certificate made for the run): the
+  wrong-certificate error, nothing reached the server, not paired, no file.
+- `pair()` without a whole compared fingerprint (nothing, the sixteen digits only, a
+  digit short or long, not hex) is refused before anything is sent; with one in
+  capitals the proof is the same and goes pinned to it.
+- "Pair again": the same question, asked without the key; "different" leaves the link
+  file byte for byte as it was; "the same" pairs and keeps the kept prices.
+- The real window: both answers; Enter while the question is open; a late click on
+  either answer; another certificate after "the same"; bad typing or nobody at the
+  address asks no question; "Pair again" on a paired program.
+- The GitHub run and its figures are in the commit that follows this entry
+  (see `git log`).
+
+**Not tested. Nobody has done any of this.**
+- **A person at the screen**: how the question looks, whether the large digits fit and
+  read well on the store's screen, whether the wording is understood.
+- **The real register's screen** beside it. The format was read from the POS's code,
+  not from its screen.
+- Everything U-029 lists as not tested.
+
+**First day check, at pairing.** The sixteen digits in this window and the line "Its
+certificate begins …" at the register are the same, group for group. If they are not,
+click "They are different" and do not go on.
+
+**Turn off.** Not meant to be. `git revert` the U-030 commit brings back pairing without
+the question.
 
 ---
 

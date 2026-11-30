@@ -2474,10 +2474,12 @@ class AaojeeApp:
             return
         self._open_single("_pos_link_window", PosLinkDialog)
 
-    def pos_pair(self, address: str, code: str):
-        """Pair with the main register (called by the Link to the POS window).
+    def pos_pair(self, address: str, code: str, fingerprint: str):
+        """Pair with the main register (called by the Link to the POS window, once
+        a person has compared how the certificate with this *fingerprint* begins
+        with the register's own screen: U-030).
         Raises pos_link.PosLinkError with words for the person."""
-        self.pos.pair(address, code)
+        self.pos.pair(address, code, fingerprint)
         self._pos_seen = (-1, -1)
         self._pos_start()
 

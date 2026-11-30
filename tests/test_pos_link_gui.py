@@ -97,11 +97,15 @@ class TestWindowNotPaired(PosGuiTestCase):
         window._address_var.set("192.0.2.10")
         window._code_var.set("0000 0000")                              # not the code on the register
         window._pair()
+        self.assertEqual(window._digits_var.get(), "0123 4567 89ab cdef")
+        window._same_btn.invoke()                                      # "They are the same"
         self.assertFalse(app.pos.paired)
         self.assertIn("code is not right", window._message_var.get())
         self.assertEqual(app._reprint_check.winfo_manager(), "")
         window._code_var.set("1234 5678")
         window._pair()
+        self.assertFalse(app.pos.paired)                               # not before the answer
+        window._same_btn.invoke()
         self.assertTrue(app.pos.paired)
         self.assertEqual(self.h.messages[-1][:2], ("showinfo", "Link to the POS"))
         self.assertIn("Linked to the main register at https://192.0.2.10:8443",
@@ -133,8 +137,166 @@ class TestWindowNotPaired(PosGuiTestCase):
         self.assertEqual(len(self.register.calls), asked)              # silent again
         window.destroy()
 
+    # ── U-030: a person compares the certificate before the proof is sent ────
+
+    def open_link_window(self):
+        self.app._open_pos_link()
+        self.h.pump()
+        return self.app._pos_link_window
+
+    def test_they_are_different_stops_pairing_and_nothing_is_sent(self):
+        app = self.app
+        window = self.open_link_window()
+        self.assertEqual(window._compare.winfo_manager(), "")          # nothing to compare yet
+        self.assertEqual(window._form.winfo_manager(), "pack")
+        window._address_var.set("192.0.2.10")
+        window._code_var.set("1234 5678")
+        window._pair()
+        self.h.pump()
+        # The question is on the screen, written as the register's own screen writes it ...
+        self.assertEqual(window._compare.winfo_manager(), "pack")
+        self.assertEqual(window._form.winfo_manager(), "")
+        self.assertEqual(window._digits_var.get(), "0123 4567 89ab cdef")
+        self.assertEqual(self.register.screen_says(),
+                         "Its certificate begins " + window._digits_var.get() + ".")
+        self.assertIn("https://192.0.2.10:8443", window._seen_var.get())
+        self.assertEqual(window._same_btn.cget("text"), "They are the same")
+        self.assertEqual(window._different_btn.cget("text"), "They are different")
+        self.assertTrue(window._pair_btn.instate(["disabled"]))
+        self.assertEqual(window._message_var.get(), "")
+        # ... and all that has left this PC is the first question.
+        self.assertEqual(self.register.calls, [("GET", "/v1/hello", None, None, None)])
+        window._pair()                                                 # Enter again answers nothing
+        self.assertEqual(len(self.register.calls), 1)
+        self.assertEqual(window._compare.winfo_manager(), "pack")
+
+        window._different_btn.invoke()                                 # "They are different"
+        self.h.pump()
+        self.assertEqual(self.register.calls, [("GET", "/v1/hello", None, None, None)])
+        self.assertEqual(self.register.pairing_code, "12345678")       # the code was never tried
+        self.assertFalse(app.pos.paired)
+        self.assertFalse(os.path.exists(self.link_file()))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, pos_link.CACHE_FILE)))
+        self.assertIn("Pairing was stopped", window._message_var.get())
+        self.assertIn("Nothing was sent", window._message_var.get())
+        self.assertIn("Check the address and try again", window._message_var.get())
+        self.assertIn("not linked", window._status_var.get())
+        self.assertEqual(window._compare.winfo_manager(), "")          # back to the address and the code
+        self.assertEqual(window._form.winfo_manager(), "pack")
+        self.assertFalse(window._pair_btn.instate(["disabled"]))
+        self.assertEqual(window._pair_btn.cget("text"), "Pair")
+        self.assertEqual(app._reprint_check.winfo_manager(), "")
+        self.assertEqual(self.h.messages, [])                          # nobody was told "linked"
+        window._same_btn.invoke()                                      # the question is over:
+        window._different_btn.invoke()                                 # a late click does nothing
+        self.assertEqual(len(self.register.calls), 1)
+        self.assertFalse(app.pos.paired)
+        window.destroy()
+
+    def test_they_are_the_same_sends_the_proof_only_then(self):
+        app = self.app
+        window = self.open_link_window()
+        window._address_var.set("192.0.2.10")
+        window._code_var.set("1234 5678")
+        window._pair()
+        self.h.pump()
+        self.assertEqual(self.register.paths(), ["/v1/hello"])
+        self.assertFalse(app.pos.paired)
+        self.assertFalse(os.path.exists(self.link_file()))
+        window._same_btn.invoke()                                      # "They are the same"
+        self.assertTrue(app.pos.paired)
+        pair = self.register.calls[1]
+        self.assertEqual(pair[:2], ("POST", "/v1/pair"))
+        self.assertEqual(pair[3:], (None, FINGERPRINT))                # only to that certificate
+        with open(self.link_file(), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["fingerprint"], FINGERPRINT)
+        self.assertEqual(self.h.messages[-1][:2], ("showinfo", "Link to the POS"))
+        self.assertEqual(window._compare.winfo_manager(), "")
+        self.assertEqual(window._form.winfo_manager(), "pack")
+        self.assertEqual(window._code_var.get(), "")
+        self.assertEqual(window._message_var.get(), "")
+        self.assertEqual(window._pair_btn.cget("text"), "Pair again")
+        self.assertFalse(window._pair_btn.instate(["disabled"]))
+        self.settle()
+        window.destroy()
+
+    def test_another_certificate_after_the_answer_gets_no_proof(self):
+        app = self.app
+        window = self.open_link_window()
+        window._address_var.set("192.0.2.10")
+        window._code_var.set("1234 5678")
+        window._pair()
+        self.h.pump()
+        self.register.fingerprint = "ff" * 32                          # another PC answers now
+        window._same_btn.invoke()
+        self.assertIn("did not show the certificate you compared", window._message_var.get())
+        self.assertIn("Nothing was sent", window._message_var.get())
+        self.assertEqual(self.register.paths(), ["/v1/hello"])         # no proof reached it
+        self.assertEqual(self.register.pairing_code, "12345678")
+        self.assertFalse(app.pos.paired)
+        self.assertFalse(os.path.exists(self.link_file()))
+        self.assertEqual(self.h.messages, [])
+        self.assertEqual(window._form.winfo_manager(), "pack")         # ready to try again
+        window.destroy()
+
+    def test_bad_typing_or_nobody_there_asks_no_question(self):
+        window = self.open_link_window()
+        window._address_var.set("192.0.2.10")
+        window._code_var.set("1234")                                   # not eight digits
+        window._pair()
+        self.assertIn("8-digit code", window._message_var.get())
+        self.assertEqual(self.register.calls, [])                      # refused before anyone is asked
+        self.assertEqual(window._compare.winfo_manager(), "")
+        window._code_var.set("1234 5678")
+        self.register.down = True
+        window._pair()
+        self.assertIn("No main register answered", window._message_var.get())
+        self.assertEqual(window._compare.winfo_manager(), "")
+        self.assertEqual(window._form.winfo_manager(), "pack")
+        self.assertFalse(window._pair_btn.instate(["disabled"]))
+        self.assertFalse(self.app.pos.paired)
+        window.destroy()
+
 
 class TestWindowPaired(PosGuiTestCase):
+    def test_pair_again_asks_the_same_question(self):
+        app = self.app
+        with open(self.link_file(), "rb") as f:
+            kept = f.read()
+        app._open_pos_link()
+        self.h.pump()
+        window = app._pos_link_window
+        self.assertEqual(window._pair_btn.cget("text"), "Pair again")
+        self.assertEqual(window._address_var.get(), ADDRESS)
+        self.register.pairing_code = "22223333"                        # pairing was started at the register
+        window._code_var.set("2222 3333")
+        window._pair()
+        self.h.pump()
+        # the certificate is the one kept from the earlier pairing: it is compared all the same
+        self.assertEqual(window._compare.winfo_manager(), "pack")
+        self.assertEqual(window._digits_var.get(), "0123 4567 89ab cdef")
+        self.assertNotIn("/v1/pair", [call[1] for call in self.register.calls])
+        self.assertIn(("GET", "/v1/hello", None, None, None), self.register.calls)   # asked without the key
+        window._different_btn.invoke()
+        self.h.pump()
+        self.assertNotIn("/v1/pair", [call[1] for call in self.register.calls])
+        with open(self.link_file(), "rb") as f:
+            self.assertEqual(f.read(), kept)                           # the link is as it was
+        self.assertTrue(app.pos.paired)
+        self.assertEqual(self.register.pairing_code, "22223333")
+        self.assertIn("Nothing was sent", window._message_var.get())
+        self.assertEqual(window._pair_btn.cget("text"), "Pair again")
+        window._pair()
+        window._same_btn.invoke()
+        pairs = [call for call in self.register.calls if call[1] == "/v1/pair"]
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs[0][3:], (None, FINGERPRINT))
+        self.assertIsNone(self.register.pairing_code)                  # the register took the code
+        self.assertTrue(app.pos.paired)
+        self.assertEqual(self.h.messages[-1][:2], ("showinfo", "Link to the POS"))
+        self.settle()
+        window.destroy()
+
     def test_the_pos_price_is_shown_printed_and_recorded(self):
         app = self.app
         self.assertEqual(app._reprint_check.winfo_manager(), "pack")

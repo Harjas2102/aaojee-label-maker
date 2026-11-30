@@ -21,6 +21,11 @@ Rules that hold everywhere in this module:
   * The POS's certificate is its own (nobody vouches for it), so it is never
     checked by name or by authority.  Only its SHA-256 fingerprint, kept from
     the day of pairing, is compared - before the key or any data is sent.
+  * On the day of pairing a person compares how that certificate begins with
+    what the main register's own screen says, before anything made from the
+    8-digit code is sent (U-030): look() first, pair() only after "the same".
+    Someone on the store's network who answered in the register's place could
+    otherwise work the code out from what was sent, and pair in this PC's place.
   * No tkinter here, and only Python's standard library.
 
 Files beside the program (never in Git):
@@ -65,6 +70,10 @@ NOT_ACCEPTED = ("The main register no longer accepts this PC (it was switched of
                 "or the register has a new certificate). Pair again.")
 OTHER_CERTIFICATE = ("The PC that answered is not the main register this PC was paired with "
                      "(a different certificate). Nothing was sent. Pair again.")
+NOT_THE_ONE_COMPARED = ("The PC that answered this time did not show the certificate you "
+                        "compared. Nothing was sent. Check the address and try again.")
+NOT_COMPARED = ("The main register's certificate has not been compared yet. "
+                "Nothing was sent. Click Pair and compare it first.")
 
 
 class PosLinkError(Exception):
@@ -89,6 +98,18 @@ class PosPrice(NamedTuple):
     @property
     def dollars(self) -> float:
         return self.cents / 100
+
+
+class Seen(NamedTuple):
+    """What the first look at an address found (PosLink.look)."""
+    address: str            # as it will be kept, with https:// and the port
+    fingerprint: str        # of the certificate that answered: all 64 digits
+
+    @property
+    def shown(self) -> str:
+        """How that certificate begins, for a person to compare with the
+        main register's screen."""
+        return fingerprint_shown(self.fingerprint)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -124,9 +145,45 @@ def clean_code(typed: str) -> str:
     return "".join(ch for ch in (typed or "") if ch in "0123456789")
 
 
+def checked_address(typed: str) -> str:
+    """clean_address(), or PosLinkError saying what to type."""
+    address = clean_address(typed)
+    if not address:
+        raise PosLinkError("Type the main register's address as its screen shows it, "
+                           "for example 192.168.0.10")
+    return address
+
+
+def checked_code(typed: str) -> str:
+    """The eight digits of the code as typed, or PosLinkError saying what to type."""
+    code = clean_code(typed)
+    if len(code) != 8:
+        raise PosLinkError("Type the 8-digit code the main register is showing.")
+    return code
+
+
 def fingerprint_of(der_certificate: bytes) -> str:
     """SHA-256 of the certificate (DER) as 64 lower-case hex digits."""
     return hashlib.sha256(der_certificate).hexdigest()
+
+
+def fingerprint_shown(fingerprint: str) -> str:
+    """How a fingerprint begins, written exactly as the main register's screen
+    writes it after "Its certificate begins" (Menu > Settings > Phones and
+    devices; the POS's Host.cs, ServiceView): its first sixteen digits, in
+    lower case, in fours with one space between - "0123 4567 89ab cdef".
+    A person compares the two by eye, so they must look the same."""
+    text = (fingerprint or "").strip().lower()
+    return " ".join(text[i * 4:i * 4 + 4] for i in range(min(4, len(text) // 4)))
+
+
+def _whole_fingerprint(value) -> str:
+    """*value* as a whole fingerprint (64 lower-case hex digits), or "" when it
+    is not one."""
+    text = value.strip().lower() if isinstance(value, str) else ""
+    if len(text) != 64 or any(ch not in "0123456789abcdef" for ch in text):
+        return ""
+    return text
 
 
 def pairing_proof(code: str, fingerprint: str) -> str:
@@ -228,8 +285,9 @@ def https_request(address: str, method: str, path: str, body: Any = None,
     the server showed).  With *fingerprint* given, the request - and with it the
     key - is sent only if the server's certificate is that one; otherwise
     WrongCertificate is raised and nothing has been sent.  With *fingerprint*
-    None (asking who is there, when pairing) any certificate is accepted and the
-    caller decides what to do with the fingerprint it gets back.
+    None (asking who is there: PosLink.look, the first step of pairing) any
+    certificate is accepted and the caller decides what to do with the
+    fingerprint it gets back; nothing secret may be sent that way.
 
     Raises NotReached when there is no answer.
     """
@@ -350,28 +408,18 @@ class PosLink:
         with self._lock:
             return str(self._link.get("address") or "")
 
-    def pair(self, typed_address: str, typed_code: str, name: str = DEVICE_NAME) -> None:
-        """Pair with the main register at *typed_address*, which is showing the
-        8-digit *typed_code*.  The code itself is never sent.  Raises PosLinkError
-        (with a sentence for the person) and changes nothing when it does not work.
+    def look(self, typed_address: str) -> Seen:
+        """The first step of pairing (U-030): ask who is at *typed_address* and
+        take the fingerprint of the certificate that answers.
 
-        Counting starts here: prints already in the history are never sent.  When
-        this PC is paired AGAIN without the link having been removed (the register
-        refused its key), the prints made in between are still waiting and are sent.
+        Only "hello" is asked, of whoever answers, without the key.  The 8-digit
+        code is not given to this method, so nothing made from it can be sent
+        here; nothing is kept and nothing is changed either.  The caller shows
+        Seen.shown to a person, who compares it with the main register's own
+        screen, and calls pair() only if they are the same.  Raises PosLinkError
+        (with a sentence for the person) when no main register answers.
         """
-        address = clean_address(typed_address)
-        if not address:
-            raise PosLinkError("Type the main register's address as its screen shows it, "
-                               "for example 192.168.0.10")
-        code = clean_code(typed_code)
-        if len(code) != 8:
-            raise PosLinkError("Type the 8-digit code the main register is showing.")
-        try:
-            newest = self._newest_print_id()
-        except sqlite3.Error as e:
-            raise PosLinkError(f"The print history could not be read ({e}). "
-                               "Nothing was changed.") from None
-
+        address = checked_address(typed_address)
         send = self._transport or https_request
         try:
             status, text, seen = send(address, "GET", "/v1/hello", None, None, None,
@@ -384,15 +432,48 @@ class PosLink:
                 "is open there, and that it answers other devices (its Settings > Phones "
                 "and devices).") from None
         hello = _json_object(text)
-        if status != 200 or hello is None or "fingerprint" not in hello or len(seen) != 64:
+        fingerprint = _whole_fingerprint(seen)
+        if status != 200 or hello is None or "fingerprint" not in hello or not fingerprint:
             raise PosLinkError(f"Something answered at {address}, but it is not the main "
                                "register's store service.")
+        return Seen(address, fingerprint)
 
-        body = {"name": name, "kind": DEVICE_KIND, "proof": pairing_proof(code, seen)}
+    def pair(self, typed_address: str, typed_code: str, fingerprint: str,
+             name: str = DEVICE_NAME) -> None:
+        """Pair with the main register at *typed_address*, which is showing the
+        8-digit *typed_code*.  *fingerprint* is the whole fingerprint look() saw
+        there, and a person has said that it begins as the register's own screen
+        says its certificate begins.
+
+        The code itself is never sent, and the proof made from it goes only to a
+        PC that shows that very certificate: if another one answers now,
+        WrongCertificate is raised and nothing has been sent.  Raises PosLinkError
+        (with a sentence for the person) and changes nothing when it does not work.
+
+        Counting starts here: prints already in the history are never sent.  When
+        this PC is paired AGAIN without the link having been removed (the register
+        refused its key), the prints made in between are still waiting and are sent.
+        """
+        address = checked_address(typed_address)
+        code = checked_code(typed_code)
+        compared = _whole_fingerprint(fingerprint)
+        if not compared:                    # never "whoever answers": that is look()'s question only
+            raise PosLinkError(NOT_COMPARED)
         try:
-            # Sent only to the PC that shows the same certificate the proof was made for.
-            status, text, _ = send(address, "POST", "/v1/pair", body, None, seen,
+            newest = self._newest_print_id()
+        except sqlite3.Error as e:
+            raise PosLinkError(f"The print history could not be read ({e}). "
+                               "Nothing was changed.") from None
+
+        send = self._transport or https_request
+        body = {"name": name, "kind": DEVICE_KIND, "proof": pairing_proof(code, compared)}
+        try:
+            # Sent only to the PC that shows the certificate the person compared,
+            # which is also the one the proof was made for.
+            status, text, _ = send(address, "POST", "/v1/pair", body, None, compared,
                                    PAIR_TIMEOUT_SECONDS)
+        except WrongCertificate:
+            raise WrongCertificate(NOT_THE_ONE_COMPARED) from None
         except NotReached:
             raise PosLinkError("The main register stopped answering. Try again.") from None
         reply = _json_object(text) or {}
@@ -407,7 +488,7 @@ class PosLink:
         with self._lock:
             old = self._link
             carried = old.get("send_after_id") if _is_paired(old) else None
-            link = {"address": address, "fingerprint": seen, "key": key, "name": name,
+            link = {"address": address, "fingerprint": compared, "key": key, "name": name,
                     "device": reply.get("device"), "paired_at": self._stamp(),
                     "send_after_id": carried if carried is not None else newest}
             try:
@@ -417,7 +498,7 @@ class PosLink:
                     f"The main register let this PC in, but the link could not be saved here "
                     f"({e}). Pair again; the unused entry can be switched off at the "
                     "register.") from None
-            if old.get("fingerprint") != seen:
+            if old.get("fingerprint") != compared:
                 self._prices = {}           # another register: its prices are asked afresh
             self._link = link
             self._fridge = None

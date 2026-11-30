@@ -1,5 +1,5 @@
 """
-A stand-in for the main register's store service, for the POS link tests (U-029).
+A stand-in for the main register's store service, for the POS link tests (U-029, U-030).
 
 It answers the label PC's requests the way the POS does (the POS repository's
 docs/label-link.md, StoreService.cs and DishRules.cs), with no network: an
@@ -74,6 +74,15 @@ class FakeRegister:
 
     def paths(self) -> list[str]:
         return [path for _method, path, _body, _key in self.received]
+
+    def screen_says(self) -> str:
+        """What the register's own screen says about its certificate (Menu >
+        Settings > Phones and devices), put together the way the POS does it:
+        Host.cs (ServiceView) joins the first four groups of four digits of the
+        fingerprint with spaces, and counter.js writes the sentence around them."""
+        f = self.fingerprint
+        shown = " ".join(f[i * 4:i * 4 + 4] for i in range(min(4, len(f) // 4)))
+        return "Its certificate begins " + shown + "."
 
     def route(self, method: str, path: str, body: dict, key: str | None):
         route = f"{method} {path}"

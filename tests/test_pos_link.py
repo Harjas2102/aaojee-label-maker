@@ -1,5 +1,10 @@
 """The link to the POS (U-029): pairing, sending prints, prices, the fridge.
 
+Pairing is two steps with a person in between (U-030): look() asks who is at
+the address, the person compares how its certificate begins with the main
+register's screen, and only then pair() sends the proof of the code - to that
+very certificate and no other.
+
 No network: the main register is played by tests/pos_fake.py.  The last class
 is the exception - it talks real HTTPS to a server on this PC, to check that a
 certificate with the wrong fingerprint is refused before anything is sent.
@@ -61,6 +66,40 @@ class TestPieces(unittest.TestCase):
         self.assertEqual(pos_link.clean_code(" 1234 5678 "), "12345678")
         self.assertEqual(pos_link.clean_code("1234-56"), "123456")
 
+    def test_bad_typing_is_told_apart_from_good(self):
+        self.assertEqual(pos_link.checked_address(" 192.0.2.10 "), ADDRESS)
+        self.assertEqual(pos_link.checked_code("1234 5678"), "12345678")
+        for typed in ("", "two words"):
+            with self.assertRaises(pos_link.PosLinkError) as refused:
+                pos_link.checked_address(typed)
+            self.assertIn("address", str(refused.exception))
+        for typed in ("", "1234", "123456789", "abcdefgh"):
+            with self.assertRaises(pos_link.PosLinkError) as refused:
+                pos_link.checked_code(typed)
+            self.assertIn("8-digit code", str(refused.exception))
+
+    def test_the_digits_shown_are_written_as_the_register_writes_them(self):
+        # The POS (Host.cs, ServiceView; counter.js) writes "Its certificate begins
+        # 0123 4567 89ab cdef.": the first sixteen digits of the lower-case
+        # fingerprint, in fours, one space between.  A person compares the two by eye.
+        shown = pos_link.fingerprint_shown
+        self.assertEqual(shown(FINGERPRINT), "0123 4567 89ab cdef")
+        self.assertEqual(shown(SHA256_OF_BYTES_0_TO_31), "630d cd29 66c4 3366")
+        self.assertEqual(shown("fedcba9876543210" + "0" * 48), "fedc ba98 7654 3210")
+        self.assertEqual(shown(FINGERPRINT.upper()), "0123 4567 89ab cdef")   # never capitals
+        self.assertEqual(shown("  " + FINGERPRINT + "\n"), "0123 4567 89ab cdef")
+        self.assertEqual(pos_link.Seen(ADDRESS, FINGERPRINT).shown, "0123 4567 89ab cdef")
+        for fingerprint in (FINGERPRINT, SHA256_OF_BYTES_0_TO_31, "ff" * 32):
+            self.assertRegex(shown(fingerprint), r"^[0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4}$")
+            register = FakeRegister()
+            register.fingerprint = fingerprint
+            self.assertEqual(register.screen_says(),
+                             "Its certificate begins " + shown(fingerprint) + ".")
+        # like the register, whole groups only, and nothing at all of nothing
+        self.assertEqual(shown("0123456789"), "0123 4567")
+        self.assertEqual(shown(""), "")
+        self.assertEqual(shown(None), "")
+
     def test_a_print_is_sent_with_exactly_these_names(self):
         row = {"id": 1041, "printed_at": "2026-11-29 09:12:44", "product_id": 7,
                "product_name": "MATTAR PANEER", "size": "16 OZ", "barcode_number": "313200",
@@ -97,7 +136,13 @@ class LinkTestCase(helpers.TempDirTestCase):
                                 code_forms=scanned_code_to_data6, **kwargs)
 
     def pair(self, code=CODE):
-        self.link.pair("192.0.2.10", code)
+        """Both steps of pairing, with a person who says the digits are the same."""
+        seen = self.link.look("192.0.2.10")
+        self.link.pair(seen.address, code, seen.fingerprint)
+
+    def others(self) -> list[str]:
+        """Every file in the program's folder that is not the products database."""
+        return sorted(f for f in os.listdir(self.tmp) if not f.startswith("products.db"))
 
     def log(self, **entry):
         """One print, recorded the way the window records it."""
@@ -200,11 +245,123 @@ class TestPairing(LinkTestCase):
         self.assertIn("No device is being paired", str(refused.exception))
 
     def test_bad_typing_is_refused_before_anything_is_sent(self):
+        for address in ("", "two words"):
+            with self.assertRaises(pos_link.PosLinkError):
+                self.link.look(address)
         for address, code in [("", CODE), ("two words", CODE), ("192.0.2.10", "1234"),
                               ("192.0.2.10", "123456789")]:
             with self.assertRaises(pos_link.PosLinkError):
-                self.link.pair(address, code)
+                self.link.pair(address, code, FINGERPRINT)
         self.assertEqual(self.register.calls, [])
+
+    # ── U-030: a person compares the certificate before the proof is sent ────
+
+    def test_the_first_look_sends_nothing_made_from_the_code(self):
+        seen = self.link.look(" 192.0.2.10 ")
+        self.assertEqual(seen, (ADDRESS, FINGERPRINT))
+        # what the window shows is what the register's own screen says
+        self.assertEqual(seen.shown, "0123 4567 89ab cdef")
+        self.assertEqual(self.register.screen_says(), "Its certificate begins 0123 4567 89ab cdef.")
+        # one question, of whoever answers: no body, no key, and the code was never given
+        self.assertEqual(self.register.calls, [("GET", "/v1/hello", None, None, None)])
+        self.assertFalse(self.link.paired)
+        self.assertEqual(self.others(), [])                     # no file written
+
+    def test_they_are_different_no_proof_is_sent_and_nothing_is_kept(self):
+        self.log()
+        seen = self.link.look("192.0.2.10")
+        self.register.fingerprint = "ff" * 32                   # the real register's screen says this
+        self.assertNotEqual(self.register.screen_says(),
+                            "Its certificate begins " + seen.shown + ".")
+        # The person says "They are different": pairing stops there, and pair() is
+        # never called.  All that ever left this PC is the first question.
+        self.assertEqual(self.register.calls, [("GET", "/v1/hello", None, None, None)])
+        sent = json.dumps(self.register.calls)
+        self.assertNotIn("proof", sent)
+        self.assertNotIn(PROOF_12345678, sent)
+        self.assertNotIn(CODE, sent)
+        self.assertEqual(self.register.pairing_code, CODE)      # the register's code was never tried
+        self.assertFalse(self.link.paired)
+        self.assertFalse(os.path.exists(self.link_file()))      # nothing in pos_link.json
+        self.assertEqual(self.others(), [])                     # nor in any other file
+        self.assertIn("not linked", self.link.status_lines()[0])
+        self.assertEqual(self.link.send_prints(), 0)            # and nothing happens afterwards
+        self.assertEqual(len(self.register.calls), 1)
+        self.assertFalse(self.new_link().paired)                # nor after a restart
+
+    def test_a_certificate_that_changed_after_the_look_gets_no_proof(self):
+        seen = self.link.look("192.0.2.10")
+        self.register.fingerprint = "ff" * 32                   # another PC answers now
+        with self.assertRaises(pos_link.WrongCertificate) as refused:
+            self.link.pair(seen.address, CODE, seen.fingerprint)
+        self.assertIn("did not show the certificate you compared", str(refused.exception))
+        self.assertIn("Nothing was sent", str(refused.exception))
+        self.assertEqual(self.register.paths(), ["/v1/hello"])  # no proof reached it
+        tried = self.register.calls[-1]
+        self.assertEqual((tried[0], tried[1], tried[4]), ("POST", "/v1/pair", FINGERPRINT))
+        self.assertEqual(self.register.pairing_code, CODE)
+        self.assertFalse(self.link.paired)
+        self.assertFalse(os.path.exists(self.link_file()))
+        self.assertEqual(self.others(), [])
+        # the same when it is the transport that sees another certificate at the second connection
+        shows = iter([FINGERPRINT, "ee" * 32])
+
+        def changing(address, method, path, body=None, key=None, fingerprint=None, timeout=None):
+            self.register.fingerprint = next(shows)
+            return self.register(address, method, path, body, key, fingerprint, timeout)
+
+        self.register.calls.clear()
+        self.register.received.clear()
+        self.link._transport = changing
+        seen = self.link.look("192.0.2.10")
+        self.assertEqual(seen.fingerprint, FINGERPRINT)
+        with self.assertRaises(pos_link.WrongCertificate):
+            self.link.pair(seen.address, CODE, seen.fingerprint)
+        self.assertEqual(self.register.paths(), ["/v1/hello"])
+        self.assertFalse(self.link.paired)
+        self.assertFalse(os.path.exists(self.link_file()))
+
+    def test_the_proof_goes_only_to_the_certificate_that_was_compared(self):
+        # Whatever answers now, the proof is made for the compared certificate and
+        # sent pinned to it: never to "whoever answers".
+        for not_a_fingerprint in (None, "", "0123 4567 89ab cdef", FINGERPRINT[:-1],
+                                  FINGERPRINT + "0", "zz" * 32, 12345678):
+            with self.assertRaises(pos_link.PosLinkError) as refused:
+                self.link.pair("192.0.2.10", CODE, not_a_fingerprint)
+            self.assertIn("has not been compared", str(refused.exception))
+        with self.assertRaises(TypeError):
+            self.link.pair("192.0.2.10", CODE)                  # pairing without comparing is gone
+        self.assertEqual(self.register.calls, [])
+        self.assertEqual(self.others(), [])
+        self.link.pair("192.0.2.10", CODE, FINGERPRINT.upper()) # as a person might copy it
+        self.assertEqual(self.register.calls, [("POST", "/v1/pair",
+                                                {"name": "Kitchen label PC", "kind": "labels",
+                                                 "proof": PROOF_12345678}, None, FINGERPRINT)])
+        with open(self.link_file(), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["fingerprint"], FINGERPRINT)
+
+    def test_pairing_again_is_compared_like_the_first_time(self):
+        self.pair()
+        self.assertTrue(self.link.refresh_prices(["313200"]))
+        with open(self.link_file(), "rb") as f:
+            kept = f.read()
+        asked = len(self.register.calls)
+        self.register.pairing_code = "22223333"
+        seen = self.link.look("192.0.2.10")                     # "Pair again"
+        # the same question as the first time: of whoever answers, and without the key
+        self.assertEqual(self.register.calls[asked:], [("GET", "/v1/hello", None, None, None)])
+        self.assertEqual(seen.fingerprint, FINGERPRINT)         # the one kept, and still nothing is sent
+        # "They are different": the link is exactly as it was
+        with open(self.link_file(), "rb") as f:
+            self.assertEqual(f.read(), kept)
+        self.assertTrue(self.link.paired)
+        self.assertEqual(self.link.price_for("313200").cents, 699)
+        self.assertEqual(self.register.pairing_code, "22223333")
+        # "They are the same": paired again, and the prices of the same register are kept
+        self.link.pair(seen.address, "22223333", seen.fingerprint)
+        self.assertTrue(self.link.paired)
+        self.assertEqual(self.link.price_for("313200").cents, 699)
+        self.assertEqual(self.register.calls[-1][4], FINGERPRINT)
 
     def test_nobody_or_somebody_else_at_that_address(self):
         self.register.down = True
@@ -795,13 +952,39 @@ class TestRealHttps(helpers.TempDirTestCase):
         with self.assertRaises(pos_link.NotReached):
             pos_link.https_request("not an address", "GET", "/v1/hello", timeout=5)
 
+    def test_another_certificate_than_the_one_compared_gets_no_proof(self):
+        # U-030: between the look and the proof another PC takes the register's
+        # place.  From here that is a server whose certificate is not the one the
+        # person compared, which is what this is.
+        db = helpers.make_database(self.tmp, products=[])
+        link = pos_link.PosLink(self.tmp, db.db_path)       # the real https_request
+        seen = link.look(self.address)
+        compared = ("1" if seen.fingerprint[0] == "0" else "0") + seen.fingerprint[1:]
+        before = len(self.arrived())
+        with self.assertRaises(pos_link.WrongCertificate) as refused:
+            link.pair(self.address, CODE, compared)
+        self.assertIn("Nothing was sent", str(refused.exception))
+        time.sleep(0.5)
+        self.assertEqual(len(self.arrived()), before)       # no request, so no proof, reached it
+        self.assertEqual(self.register.pairing_code, CODE)
+        self.assertFalse(link.paired)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, pos_link.LINK_FILE)))
+
     def test_pairing_and_a_print_over_real_https(self):
         db = helpers.make_database(self.tmp, products=[])
         link = pos_link.PosLink(self.tmp, db.db_path)       # the real https_request
+        before = len(self.arrived())
+        seen = link.look(self.address)
+        self.assertEqual((seen.address, seen.fingerprint), (self.address, self.fingerprint))
+        self.assertEqual(seen.shown, " ".join(self.fingerprint[i:i + 4] for i in (0, 4, 8, 12)))
+        self.assertEqual(self.register.screen_says(), "Its certificate begins " + seen.shown + ".")
+        looked = self.arrived()[before:]                    # all that the look sent
+        self.assertEqual([(got["method"], got["path"], got["key"], got["body"]) for got in looked],
+                         [("GET", "/v1/hello", None, "")])
         with self.assertRaises(pos_link.PosLinkError):
-            link.pair(self.address, "00000000")             # a wrong code
+            link.pair(self.address, "00000000", seen.fingerprint)     # a wrong code
         self.assertFalse(link.paired)
-        link.pair(self.address, CODE)
+        link.pair(self.address, CODE, seen.fingerprint)
         self.assertTrue(link.paired)
         with open(os.path.join(self.tmp, pos_link.LINK_FILE), encoding="utf-8") as f:
             kept = json.load(f)

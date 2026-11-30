@@ -454,9 +454,24 @@ LINKING (once)
   for every barcode number it knows.
   1. At the main register: Menu > Settings > Phones and devices >
      Pair the label PC.  It shows its address and an 8-digit code
-     for ten minutes.
+     for ten minutes.  Note both, and also how that screen says,
+     at the top, its certificate begins: four groups of letters
+     and digits, like  0123 4567 89ab cdef
   2. Here: Settings → Link to the POS…  Type the address and the
      code, click Pair.  It takes a few seconds.
+  3. This program shows how the certificate of the PC that
+     answered begins, and asks "Are these the same?"  Compare it,
+     group by group, with what the register's screen says.
+       The same      → click "They are the same".  The PC is
+                       then linked.
+       Not the same  → click "They are different".  Nothing has
+                       been sent.  The address may be wrong, or
+                       something other than the main register
+                       answered: check the address and try again.
+     Do not click "They are the same" without looking.  This is
+     the check that this PC is talking to the store's own
+     register and to nobody else.  It is asked every time, also
+     for "Pair again".
   Labels printed before that moment are never reported; counting
   starts with the next print.
 
