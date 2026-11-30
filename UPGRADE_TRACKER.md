@@ -51,9 +51,9 @@ here.
 | U-026 | 2026-11-11 | Barcode label: the date no longer runs into the barcode ("Best By :" over the date) | **Live**: `.exe` installed 2026-11-11 15:11 (GitHub build of `401bd8b`) | `git revert` the U-026 commit |
 | U-027 | 2026-11-11 | Main label follows the label roll (3-inch roll → Enter / queue print Combined) | **Live**: `.exe` installed 2026-11-11 16:26 (GitHub build of `3443477`); the store's Settings were on the 2.25 × 3.00 roll by 2026-11-17 | Settings → Label roll → 2.25 × 1.25 |
 | U-028 | 2026-11-17 | Sideways label for 16 oz containers: 3.00 wide × 2.25 tall on the same 3-inch roll | **Installed**: `.exe` installed 2026-11-17 (GitHub build of `59306f7`); Settings still on "upright", sideways not yet printed or scanned | Settings → Label roll → 2.25 × 3.00 roll, upright |
-| U-029 | 2026-11-29 | Link to the store's own POS: prints reported, prices from the POS, the fridge on the card, "Print again (do not count)" | **Branch `pos-link` only**: not merged, not installed, never run against the real POS or by a person | Never paired = off. Paired: Settings → Link to the POS… → Remove the link |
-| —     | 2026-11-29 | Database schema v3 (for U-029)            | With U-029 | See U-029, "Database" |
-| U-030 | 2026-11-29 | Pairing with the POS: a person compares the register's certificate before anything made from the code is sent | With U-029 (**branch `pos-link` only**; the new screen was never looked at by a person) | `git revert` the U-030 commit (not advised: see U-030, "Why") |
+| U-029 | 2026-11-29 | Link to the store's own POS: prints reported, prices from the POS, the fridge on the card, "Print again (do not count)" | **Installed and paired**: `.exe` installed 2026-11-30 (GitHub build of `f22c81d`); paired by the owner that night, the first two prints were sent; 103 products now print a POS price that is not their own (see "Installed" under U-030) | Never paired = off. Paired: Settings → Link to the POS… → Remove the link |
+| —     | 2026-11-29 | Database schema v3 (for U-029)            | With U-029: the store's database is v3 since 2026-11-30 | See U-029, "Database" |
+| U-030 | 2026-11-29 | Pairing with the POS: a person compares the register's certificate before anything made from the code is sent | With U-029: **installed** 2026-11-30; the owner paired through the new screen that night | `git revert` the U-030 commit (not advised: see U-030, "Why") |
 
 "Not yet built" means the source is changed but `AaojeeLabels.exe` hasn't been rebuilt with it.
 Update the status to **Live** once the new build is in use at the store.
@@ -1508,8 +1508,9 @@ print one combined label, and scan both at the register.
 
 ### U-029 — Link to the store's POS
 
-**Status: on the branch `pos-link`, not merged.** Written on a PC without Python, so
-nothing here was run by hand: the automatic tests on GitHub are the only running it has
+**Status: on `main`; installed and paired at the store on 2026-11-30 (see "Installed"
+at the end of U-030).** What follows is how it stood before that. Written on a PC
+without Python, so nothing here was run by hand: the automatic tests on GitHub are the only running it has
 had. The window parts were never looked at by a person. It has never talked to the real
 POS. See "Not tested" below before installing it.
 
@@ -1705,7 +1706,8 @@ commits; the database can stay as it is.
 
 ### U-030 — Pairing with the POS: the certificate is compared by a person first
 
-**Status: on the branch `pos-link` with U-029, not merged.** Like U-029 it was written
+**Status: on `main` with U-029; installed at the store on 2026-11-30 (see "Installed"
+below).** What follows is how it stood before that. Like U-029 it was written
 on a PC without Python: the automatic tests on GitHub are the only running it has had,
 nobody has looked at the new screen, and it has never talked to the real POS.
 
@@ -1829,6 +1831,39 @@ click "They are different" and do not go on.
 
 **Turn off.** Not meant to be. `git revert` the U-030 commit brings back pairing without
 the question.
+
+**Installed (U-029 and U-030)** 2026-11-30, 02:02. GitHub run 46369273754 of `f22c81d`
+(all tests and the build passed) was downloaded. The download matched the digest GitHub
+lists for the artifact, and the `.exe` was checked to bundle Python 3.13 / Tk 8.6, the
+sv-ttk theme, the HTTPS parts and `pos_link`. It was copied into the store's program
+folder ("Aaojee Label Program (2)") as `AaojeeLabels.exe`; the previous `.exe` was kept
+as `AaojeeLabels_before_U-029.exe`. The `.exe` that `update_and_build.bat` had built in
+the Git folder that night (Python 3.14) was not used and not started.
+
+The database was copied first
+(`backups/before_U-029_schema3_products_20261130_020121.db`), and the program saved its
+own `backups/premigration_v3_20261130_020323.db` at its first start. After the upgrade
+to schema v3 every product row and all 869 print history rows were the same as in the
+copy. The window opened with 452 products (2 more in the Trash), and Settings showed
+"Link to the POS…". To go back: close the program and rename the two `.exe` files the
+other way round; the database can stay as it is.
+
+**Paired** by the owner at the screen the same night (`pos_link.json` written 02:13),
+who then reported "it works". The first two prints after pairing (ids 870 and 871,
+02:15 and 02:16) are marked sent; the 869 earlier ones were not sent, as intended. The
+POS gave prices for 435 of the 451 products not in the Trash at 02:17.
+
+**Still open, as far as this note knows.**
+- **Prices.** For 103 of those 435 the POS's price is not the product's own, and since
+  pairing it is the POS's price that is printed. 103 is also the number U-021 found in
+  September. For 99 products the POS has another name at the same code. Most are
+  spellings, but some are another product: 400900 AAOJEE SANDWICH (0.99) is DEEP
+  TANDOORI NAAN (48.00) in the POS, 603500 FURFUR 14 OZ (2.49) is GREEN CARDAMOM 2LB
+  (47.99), 558100 PISTACHIO 4 LB (20.99) is PISTACHIO KERNEL 100 GM (3.99), 312900
+  AAOJEE GULAB JAMUN (4.99) is PAKORA (10.90). Whether each difference was decided
+  before pairing (see "Before pairing at the store" under U-029) was not said.
+- **The first-day checks** under U-029 and U-030, other than the two prints marked
+  sent: not reported.
 
 ---
 
