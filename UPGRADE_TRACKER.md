@@ -51,7 +51,7 @@ here.
 | U-026 | 2026-11-11 | Barcode label: the date no longer runs into the barcode ("Best By :" over the date) | **Live**: `.exe` installed 2026-11-11 15:11 (GitHub build of `401bd8b`) | `git revert` the U-026 commit |
 | U-027 | 2026-11-11 | Main label follows the label roll (3-inch roll → Enter / queue print Combined) | **Live**: `.exe` installed 2026-11-11 16:26 (GitHub build of `3443477`); the store's Settings were on the 2.25 × 3.00 roll by 2026-11-17 | Settings → Label roll → 2.25 × 1.25 |
 | U-028 | 2026-11-17 | Sideways label for 16 oz containers: 3.00 wide × 2.25 tall on the same 3-inch roll | **Installed**: `.exe` installed 2026-11-17 (GitHub build of `59306f7`); Settings still on "upright", sideways not yet printed or scanned | Settings → Label roll → 2.25 × 3.00 roll, upright |
-| U-029 | 2026-11-29 | Link to the store's own POS: prints reported, prices from the POS, the fridge on the card, "Print again (do not count)" | **Installed and paired**: `.exe` installed 2026-11-30 (GitHub build of `f22c81d`); paired by the owner that night, the first two prints were sent; 103 products now print a POS price that is not their own (see "Installed" under U-030) | Never paired = off. Paired: Settings → Link to the POS… → Remove the link |
+| U-029 | 2026-11-29 | Link to the store's own POS: prints reported, prices from the POS, the fridge on the card, "Print again (do not count)" | **Installed and paired**: `.exe` installed 2026-11-30 (GitHub build of `f22c81d`); paired by the owner that night, the first two prints were sent. Where a price differs the POS wins (decided 2026-11-29; 103 products). Still open: 40 dormant codes that mean another product in the POS (see "Installed" under U-030) | Never paired = off. Paired: Settings → Link to the POS… → Remove the link |
 | —     | 2026-11-29 | Database schema v3 (for U-029)            | With U-029: the store's database is v3 since 2026-11-30 | See U-029, "Database" |
 | U-030 | 2026-11-29 | Pairing with the POS: a person compares the register's certificate before anything made from the code is sent | With U-029: **installed** 2026-11-30; the owner paired through the new screen that night | `git revert` the U-030 commit (not advised: see U-030, "Why") |
 
@@ -1853,15 +1853,26 @@ who then reported "it works". The first two prints after pairing (ids 870 and 87
 02:15 and 02:16) are marked sent; the 869 earlier ones were not sent, as intended. The
 POS gave prices for 435 of the 451 products not in the Trash at 02:17.
 
-**Still open, as far as this note knows.**
-- **Prices.** For 103 of those 435 the POS's price is not the product's own, and since
-  pairing it is the POS's price that is printed. 103 is also the number U-021 found in
-  September. For 99 products the POS has another name at the same code. Most are
-  spellings, but some are another product: 400900 AAOJEE SANDWICH (0.99) is DEEP
-  TANDOORI NAAN (48.00) in the POS, 603500 FURFUR 14 OZ (2.49) is GREEN CARDAMOM 2LB
-  (47.99), 558100 PISTACHIO 4 LB (20.99) is PISTACHIO KERNEL 100 GM (3.99), 312900
-  AAOJEE GULAB JAMUN (4.99) is PAKORA (10.90). Whether each difference was decided
-  before pairing (see "Before pairing at the store" under U-029) was not said.
+**Prices: decided, closed.** For 103 of those 435 the POS's price is not the product's
+own, and since pairing it is the POS's price that is printed. 103 is also the number
+U-021 found in September. **Decided by the owner on 2026-11-29 (recorded here
+2026-11-30): where a price differs, the POS wins. The link stays paired.** The dev PC
+checked all 103 against the POS's sales: 97 had no label printed in ten weeks, and for
+the six that had, the register always sold at the POS's price. This settles "Before
+pairing at the store" under U-029 as far as prices go. The 103, as they stood at
+pairing, are listed in `pos_price_differences_2026-11-30.txt` in the store's program
+folder (store data: not in Git).
+
+**Still open.**
+- **Codes that mean another product in the POS.** 40 dormant codes (24 by name, 16 by
+  size; counted on the dev PC) are still to be put right. A label printed for one of
+  them carries the price of the POS's product. A guard for them is under discussion;
+  nothing is built. For scale, the list made at pairing has 99 products whose POS name
+  is not the label's name at the same code, most of them spellings, and among them
+  400900 AAOJEE SANDWICH (0.99), which is DEEP TANDOORI NAAN (48.00) in the POS, 603500
+  FURFUR 14 OZ (2.49), which is GREEN CARDAMOM 2LB (47.99), and 558100 PISTACHIO 4 LB
+  (20.99), which is PISTACHIO KERNEL 100 GM (3.99). Whether those three are among the
+  40 was not checked here.
 - **The first-day checks** under U-029 and U-030, other than the two prints marked
   sent: not reported.
 
