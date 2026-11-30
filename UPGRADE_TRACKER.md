@@ -1809,8 +1809,12 @@ touched.
 - The real window: both answers; Enter while the question is open; a late click on
   either answer; another certificate after "the same"; bad typing or nobody at the
   address asks no question; "Pair again" on a paired program.
-- The GitHub run and its figures are in the commit that follows this entry
-  (see `git log`).
+- Full suite: 182 tests (169 before, 13 new). GitHub run 46331597459 (commit
+  `7fcbc21`): all passed, 1 skipped as before (the window-resize test; the count shows
+  the real-HTTPS tests ran), all 7,158 label renders identical, `.exe` built. The
+  `.exe` from that run was not started.
+- The pre-commit check could not run where this was written (no Python there); GitHub
+  ran the same tests and the label check.
 
 **Not tested. Nobody has done any of this.**
 - **A person at the screen**: how the question looks, whether the large digits fit and
