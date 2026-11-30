@@ -231,6 +231,7 @@ class AaojeeApp:
         # (Settings → Link to the POS…), and nothing it does is waited for.
         self.pos = None
         self._pos_price_active = False     # the open product's price comes from the POS
+        self._pos_other_item = None        # U-031: the POS's item, when it has another product at the open one's code
         self._pos_seen = (-1, -1)          # what of the link's news the window has shown
         self._pos_look_job = None
         try:
@@ -2320,37 +2321,54 @@ class AaojeeApp:
         except Exception:
             pass
 
-    def _pos_price(self, barcode):
-        """The price the POS last gave for *barcode* (a pos_link.PosPrice), or None."""
+    def _pos_price(self, product):
+        """The price the POS last gave for *product* (a pos_link.PosPrice), or None.
+        None too when the POS has plainly another product at its code (U-031)."""
         try:
+            barcode = product.get("barcode_number") if product else None
             if not barcode or not self._pos_paired():
                 return None
-            return self.pos.price_for(barcode)
+            return self.pos.price_for(barcode, product.get("name") or "", product.get("size") or "")
+        except Exception:
+            return None
+
+    def _pos_other(self, product):
+        """The POS's item at *product*'s code when it is plainly another product
+        (so the product keeps its own price), else None (U-031)."""
+        try:
+            barcode = product.get("barcode_number") if product else None
+            if not barcode or not self._pos_paired():
+                return None
+            return self.pos.other_at(barcode, product.get("name") or "", product.get("size") or "")
         except Exception:
             return None
 
     def _list_price(self, product: dict):
         """The price shown in the product list: the POS's when it gives one, else
         the product's own."""
-        found = self._pos_price(product.get("barcode_number"))
+        found = self._pos_price(product)
         return found.dollars if found is not None else product.get("price")
 
     def _pos_priced(self, product: dict) -> dict:
         """*product* with the POS's price when the POS gives one (else unchanged)."""
-        found = self._pos_price(product.get("barcode_number"))
+        found = self._pos_price(product)
         return dict(product, price=found.dollars) if found is not None else product
 
     def _pos_apply_price(self, product: dict | None = None, loading: bool = False):
         """For a product the POS knows, the price box shows the POS's price and is
         read-only; the label, the preview and the card all take it from there.
         Called when a product is opened, when a newer price has arrived, and just
-        before a print.  Uses only what is already known."""
+        before a print.  Uses only what is already known.  When the POS has
+        plainly another product at the code (U-031) the box stays the product's
+        own, and a note under it says what the POS has."""
         try:
-            if self.pos is None or not (self._pos_price_active or self._pos_paired()):
+            if self.pos is None or not (self._pos_price_active or self._pos_other_item is not None
+                                        or self._pos_paired()):
                 return
             if product is None and self._current_id is not None:
                 product = self.db.get_product(self._current_id)
-            found = self._pos_price(product.get("barcode_number")) if product else None
+            found = self._pos_price(product) if product else None
+            other = self._pos_other(product) if product and found is None else None
             if found is not None:
                 text = f"{found.dollars:.2f}"
             elif self._pos_price_active and product is not None:
@@ -2363,26 +2381,36 @@ class AaojeeApp:
                 if not loading and self._clean_snapshot is not None:
                     self._clean_snapshot["price"] = text      # not an unsaved change
             self._pos_price_active = found is not None
-            self._pos_show_price_box(found)
+            self._pos_other_item = other
+            self._pos_show_price_box(found, other)
         except Exception:
             pass
 
-    def _pos_show_price_box(self, found):
+    def _pos_show_price_box(self, found, other=None):
         if found is None:
             self._price_entry.state(["!readonly"])
-            self._pos_price_note.pack_forget()
-            return
-        self._price_entry.state(["readonly"])
-        note = ("The price comes from the POS." if self.pos.online
-                else "The last price the POS gave (the POS cannot be reached now).")
-        if not found.still_sold:
-            note += "  The POS marks this item as no longer sold."
+            if other is None:
+                self._pos_price_note.pack_forget()
+                return
+            what = other.name.strip() or "another item"
+            if other.size.strip() and other.size.strip().upper() not in what.upper():
+                what += " " + other.size.strip()
+            note = (f"The POS has another product at this code: {what}, {other.dollars:.2f}.  "
+                    "This program's own price is printed.")
+        else:
+            self._price_entry.state(["readonly"])
+            note = ("The price comes from the POS." if self.pos.online
+                    else "The last price the POS gave (the POS cannot be reached now).")
+            if not found.still_sold:
+                note += "  The POS marks this item as no longer sold."
         self._pos_price_note_var.set(note)
         if not self._pos_price_note.winfo_manager():
             self._pos_price_note.pack(anchor=tk.W)
 
     def _pos_card_price_words(self) -> str:
         try:
+            if self._pos_other_item is not None:
+                return "  (own price: the POS has another product at this code)"
             if not self._pos_price_active:
                 return ""
             return "  (POS price)" if self.pos.online else "  (last POS price: POS not reached)"
@@ -2420,6 +2448,7 @@ class AaojeeApp:
         try:
             self._reprint_var.set(False)
             self._pos_price_active = False
+            self._pos_other_item = None
             self._pos_show_price_box(None)
         except Exception:
             pass

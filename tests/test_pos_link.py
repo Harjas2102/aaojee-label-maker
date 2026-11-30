@@ -37,6 +37,80 @@ PROOF_00000042 = "d4660aadedd393af9e1f3665a670b1f1e61c7af28bbd0c0b1a596b6810190c
 SHA256_OF_BYTES_0_TO_31 = "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd"
 
 
+# ── is the POS's item at a code another product? (U-031) ─────────────────────
+
+class TestOtherProduct(unittest.TestCase):
+    """Pairs as the two programs really spell them.  (this program's name, its
+    size, the POS's name, the POS's size)"""
+
+    SAME = [
+        ("PAPRIKA", "200 GM", "PEPRIKA 200G", ""),
+        ("SOYA PILAU", "", "SOY PILAF", ""),
+        ("MANGO MOUSSE", "", "MANGO  MOOSE  BIG", ""),
+        ("STAR ANISE", "400 GM", "STARANISE 400GM", ""),
+        ("CROWN CORIANDER SEEDS", "200 GM", "CORRIANDER SEED 200 GMS", ""),
+        ("BASMATI RICE(PARBOILED)", "2 LB", "BASMATI PAR BOLIED", ""),
+        ("MATER SOYA WADI", "", "MATTAR SOYA WADI", ""),
+        ("AAOJEE GULAB JAMUN (SM)", "", "AAOJEE GULABJAMUN SMALL", ""),
+        ("MIX VEG", "", "MIX VEGETABLE", ""),
+        ("KALA CHANNA", "", "KALA CHANNA COOKED", ""),
+        ("ROCK SUGAR", "350 GM", "THREE RIVERS ROCK SUGAR 350 GM", ""),
+        ("BLACK PEPPER PWDR", "14 OZ", "BLACK PEPPER 14oz", ""),
+        ("MASHROOM & PANEER", "", "MASHROOM", ""),
+        ("KADHAI MUSHROOM", "", "KADAHI MUSHROO", ""),
+        ("GOLDEN RAISINS", "1 LB", "GOLDEN RAISINS JUMBO", "1 LB"),
+        ("ASSAM TEA", "450 GM", "ASSAM TEA 1 LB", ""),               # 450 g is a pound
+        ("CINAMMON STICKS", "14 OZ", "CINAMMON STICKS", "1 LB"),     # 14 oz is sold as "a pound"
+        ("GREEN CARDAMOM", "14 OZ (400 GM)", "GREEN  CARDAMOM 400 GM", ""),
+        ("PHOOL MAKHANA", "0.36 LB", "PHOOL MAKHAN .36LB", ""),
+        ("MATTAR PANEER", "", "MATTAR PANEER", "16 OZ"),             # no size here: nothing to compare
+        ("TOASTED CORN", "14 OZ", "TOASTED CORN 14 0Z", ""),         # a size that cannot be read
+        ("GOBHI MUTTAR", "", "GOBHI MATTAR", ""),
+        ("URAD DAL", "2 LB", "URD DAL 2LB", ""),
+        ("", "", "ANYTHING AT ALL", "5 LB"),                         # no name here: nothing to compare
+        ("SOMETHING", "1 LB", "", ""),
+    ]
+    OTHER_NAME = [
+        ("AAOJEE SANDWICH", "", "DEEP TANDOORI NAAN", ""),
+        ("FURFUR", "14 OZ", "GREEN CARDAMOM 2LB", ""),
+        ("AAOJEE GULAB JAMUN", "", "PAKORA", ""),
+        ("KALA JEERA", "100 GM", "KALA JAMUN 14 OZ", ""),
+        ("KALA JEERA", "7 OZ", "KALI JEERA RICE 2 LB", ""),
+        ("TILDA BASMATI RICE", "2 LB", "TIL GUR 7OZ", ""),
+        ("PLAIN PALAK", "", "PALAK ALOO", ""),
+        ("MANGO CHUTNEY", "", "MANGO MOOSE", ""),
+        ("KAJU PISTA BURFI", "7 OZ", "KAJU BADAM  BURFI 7 oz", ""),
+        ("SPICEY CASHEW", "1 LB", "SPLIT CASHEWS 3 LB", ""),
+        ("TAMRIND PASTE", "7 OZ", "TAMARIND SAUCE 7OZ", ""),
+        ("VEG LO-MEIN", "", "VEG FRIED RICE", ""),
+        ("SAFFRON RICE", "", "SAFFRON PEAS PILAF", ""),
+        ("GUJRATI TOOR RINGER", "", "GUJRATI KADHI", ""),
+    ]
+    OTHER_SIZE = [
+        ("PISTACHIO", "4 LB", "PISTACHIO KERNEL 100 GM", ""),
+        ("ALMOND", "1 LB", "ALMOND", "3 LB"),
+        ("ALMOND", "4 LB", "ALMONDS 3LB", ""),
+        ("CUMIN SEED", "28 OZ (800 GM)", "CUMIN SEED 4 LB", ""),
+        ("CINAMON STICK", "3.5 OZ", "CINMON  STICK 1.5LB", ""),
+        ("COCONUT SLICES", "200 GM", "COCONUT 1 LB", ""),
+        ("PEANUT", "1 LB", "PEANUT 1.5 LB", ""),
+        ("BLACK PEPPER WHOLE", "7 OZ (200 GM)", "BLACK PEPPER WHOLE 800GM", ""),
+    ]
+
+    def test_names_and_sizes_as_the_two_programs_spell_them(self):
+        for expected, pairs in (("", self.SAME), ("name", self.OTHER_NAME),
+                                ("size", self.OTHER_SIZE)):
+            for pair in pairs:
+                with self.subTest(pair=pair):
+                    self.assertEqual(pos_link.other_product(*pair), expected)
+
+    def test_nothing_given_says_nothing(self):
+        self.assertEqual(pos_link.other_product(None, None, None, None), "")
+        self.assertEqual(pos_link.other_product("DAL", "", "X", ""), "")      # no word of three letters
+        self.assertEqual(pos_link._weights("14 OZ (400 GM), 2LB, .5 kg, 0 OZ, 5 PCS"),
+                         [14 * 28.3495, 400.0, 2 * 453.592, 500.0])
+
+
 # ── the small pure pieces ────────────────────────────────────────────────────
 
 class TestPieces(unittest.TestCase):
@@ -608,6 +682,30 @@ class TestPrices(LinkTestCase):
         self.register.items["312200"] = item("HAKKA NOODLES", 599, still_sold=False)
         self.link.refresh_prices()
         self.assertEqual(self.link.price_for("312200"), (599, "HAKKA NOODLES", "16 OZ", False))
+
+    def test_another_product_at_the_code_keeps_its_own_price(self):
+        # U-031: where this program has MATTAR PANEER the POS has another product
+        self.register.items["313200"] = item("DEEP TANDOORI NAAN", 4800, size="")
+        self.link.refresh_prices()
+        self.assertEqual(self.link.price_for("313200").cents, 4800)    # asked by the code alone: as before
+        self.assertIsNone(self.link.price_for("313200", "MATTAR PANEER", ""))
+        other = self.link.other_at("313200", "MATTAR PANEER", "")
+        self.assertEqual((other.cents, other.name), (4800, "DEEP TANDOORI NAAN"))
+        self.assertEqual(self.link.price_for("312200", "HAKKA NOODLES", "").cents, 599)
+        self.assertIsNone(self.link.other_at("312200", "HAKKA NOODLES", ""))
+        self.assertIsNone(self.link.other_at("999999", "NOT IN THE POS"))     # the POS does not know it
+        self.assertEqual(self.link.others_count(), 1)
+        self.assertIn("1 product keeps its own price: the POS has another product at its code.",
+                      self.link.status_lines())
+
+        # the same name in another size is another product too
+        self.register.items["313200"] = item("MATTAR PANEER", 1599, size="3 LB")
+        self.link.refresh_prices()
+        self.assertIsNone(self.link.price_for("313200", "MATTAR PANEER", "1 LB"))
+        self.assertEqual(self.link.other_at("313200", "MATTAR PANEER", "1 LB").cents, 1599)
+        self.assertEqual(self.link.price_for("313200", "MATTAR PANEER", "").cents, 1599)   # no size here to compare
+        self.assertEqual(self.link.others_count(), 0)                  # the product as saved has no size
+        self.assertFalse(any("own price" in line for line in self.link.status_lines()))
 
     def test_two_thousand_codes_at_a_time(self):
         codes = [f"{n:06d}" for n in range(100000, 104100)]

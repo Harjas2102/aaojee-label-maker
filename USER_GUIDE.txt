@@ -488,6 +488,27 @@ PRICES WHILE LINKED
   weight, and items with no price in the POS keep the price typed
   here.
 
+  WHEN THE POS HAS ANOTHER PRODUCT AT THE SAME BARCODE NUMBER
+  Some barcode numbers mean one product here and another at the
+  POS (for example AAOJEE SANDWICH here, DEEP TANDOORI NAAN there).
+  The POS's price is then not this product's price, so the program
+  does not use it: the product keeps the price typed here, the
+  Price box can be typed in, and under it the program says
+
+    The POS has another product at this code: DEEP TANDOORI NAAN,
+    48.00.  This program's own price is printed.
+
+  The card says "(own price: the POS has another product at this
+  code)".  The program decides this from the two names and sizes:
+  a different spelling, a brand in front, 14 OZ against 1 LB are
+  taken as the same product; another name, or the same name in a
+  clearly different size (1 LB against 3 LB), as another product.
+  To put it right, either correct the item at the POS (its name,
+  size and price), or give this product a barcode number of its
+  own.  Remember that the register rings up the POS's product for
+  that barcode whatever the label says.
+  Settings → Link to the POS… says how many products this is.
+
 IS IT WORKING?
   Settings → Link to the POS… shows when the POS last answered and
   how many prints are waiting to be sent.  If it says "Pair

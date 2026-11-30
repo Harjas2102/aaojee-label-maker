@@ -54,6 +54,7 @@ here.
 | U-029 | 2026-11-29 | Link to the store's own POS: prints reported, prices from the POS, the fridge on the card, "Print again (do not count)" | **Installed and paired**: `.exe` installed 2026-11-30 (GitHub build of `f22c81d`); paired by the owner that night, the first two prints were sent. Where a price differs the POS wins (decided 2026-11-29; 103 products). Still open: 40 dormant codes that mean another product in the POS (see "Installed" under U-030) | Never paired = off. Paired: Settings → Link to the POS… → Remove the link |
 | —     | 2026-11-29 | Database schema v3 (for U-029)            | With U-029: the store's database is v3 since 2026-11-30 | See U-029, "Database" |
 | U-030 | 2026-11-29 | Pairing with the POS: a person compares the register's certificate before anything made from the code is sent | With U-029: **installed** 2026-11-30; the owner paired through the new screen that night | `git revert` the U-030 commit (not advised: see U-030, "Why") |
+| U-031 | 2026-11-30 | The POS's price is not used when the POS has plainly another product at the code (another name, or the same name in another size): the product keeps its own price and the screen says what the POS has | **Branch `other-product-guard` only**: not merged, not installed. Asked for by the owner on 2026-11-30 ("yes to the guard") | `git revert` the U-031 commit |
 
 "Not yet built" means the source is changed but `AaojeeLabels.exe` hasn't been rebuilt with it.
 Update the status to **Live** once the new build is in use at the store.
@@ -1875,6 +1876,95 @@ folder (store data: not in Git).
   40 was not checked here.
 - **The first-day checks** under U-029 and U-030, other than the two prints marked
   sent: not reported.
+
+---
+
+### U-031 — The POS's price is not used when the POS has another product at the code
+
+**Status: on the branch `other-product-guard` only. Not merged, not installed.** Written
+on the POS project's development PC, which has no Python: the automatic tests on GitHub
+are the only running the Python has had, and nobody has looked at the new note on the
+screen.
+
+**Why.** The two programs were filled in separately. When the label PC was paired
+(2026-11-30) the POS knew 435 of the 451 products, and for some of those codes it has
+another product altogether: 400900 is AAOJEE SANDWICH (0.99) here and DEEP TANDOORI
+NAAN (48.00) at the POS; 558100 is PISTACHIO 4 LB (20.99) here and PISTACHIO KERNEL
+100 GM (3.99) there. Since U-029 the POS's price is printed for every code the POS
+knows, so a label printed for such a product carried the other product's price. None of
+those labels was printed in the ten weeks of print history, which is why pairing went
+ahead; but nothing stopped one. The owner's rule stays as it was: **where a price
+differs for the same product, the POS wins.** This entry is about codes where it is not
+the same product.
+
+**What it does.** `pos_link.other_product(name, size, pos_name, pos_size)` answers
+"name", "size" or "" from the two names and sizes, which is all there is to compare:
+
+- **Name.** The words of each name (capitals, weights taken out, nothing under three
+  letters). Two words are the same word when one starts with or contains the other
+  (VEG / VEGETABLE, JAMUN / GULABJAMUN) or when they are spelled nearly alike, with
+  doubled letters counted once (DAAL / DAL, MOUSSE / MOOSE, PAPRIKA / PEPRIKA). The
+  names are the same product when every word of the shorter name is found in the longer
+  one (KALA CHANNA / KALA CHANNA COOKED, ROCK SUGAR / THREE RIVERS ROCK SUGAR), or when
+  the two names run together are nearly alike (MATER SOYA WADI / MATTAR SOYA WADI).
+  Otherwise it is another product: PLAIN PALAK / PALAK ALOO, KAJU PISTA BURFI / KAJU
+  BADAM BURFI, KALA JEERA / KALA JAMUN.
+- **Size**, only when the names agree and both sides give a weight: another product
+  when no weight on one side is within a quarter of a weight on the other. 14 OZ and
+  1 LB, 450 GM and 1 LB, 8 OZ and 7 OZ are one package; 1 LB and 3 LB, 3 LB and 4 LB,
+  4 LB and 100 GM are not. A dish has no size here, so nothing is compared.
+- A name or size missing on either side says nothing: the POS's price is used as before.
+
+When the answer is not "", `PosLink.price_for(code, name, size)` gives no price, so
+everything that took the POS's price takes the product's own: the label, the preview,
+the card, the product list, the queue, and what is written to the print history. The
+Price box can be typed in again, and under it the program says "The POS has another
+product at this code: DEEP TANDOORI NAAN, 48.00.  This program's own price is printed."
+The card says "(own price: the POS has another product at this code)". Settings → Link
+to the POS… says how many products this is ("38 products keep their own price: the POS
+has another product at their codes."). When the item is put right at the POS, the next
+round of prices (three minutes at most) takes the POS's price again by itself.
+
+**Measured on the store's data** (the export of 2026-11-29 against the POS's item file,
+with a line-for-line port of the rule on the development PC, since there is no Python
+there): of 434 products whose price came from the POS, 38 are another product at the
+POS (24 by name, 14 by size) and keep their own price; one of the 24 is the second DAHI
+VADA, since moved to the Trash. For the other 396 the POS's price is printed as before,
+76 of them at a price that differs from the product's own. The three named at pairing
+(AAOJEE SANDWICH, FURFUR, PISTACHIO 4 LB) are among the 38.
+
+**What it does not do.**
+- **It does not change what the register rings up.** A label printed for one of these
+  products still scans as the POS's product, at the POS's price, as it did before the
+  two programs were linked. The guard only stops the label from carrying a price that
+  belongs to another product. The cure is at the POS (correct the item) or here (give
+  the product a barcode number of its own).
+- **Prints are reported as before.** A dish label printed for such a code is still sent
+  to the POS, which counts it as a container of *its* product at that code. One dish is
+  affected today (PLAIN PALAK, which is PALAK ALOO at the POS; not printed in ten
+  weeks). Holding such prints back, or having the POS compare the names, is not built.
+- **It can be wrong both ways**, because names are all it has. A product whose two
+  names share no word keeps its own price though it is the same product (the note on
+  the screen says so, and correcting either name cures it). Two different products
+  with the same name and no size to compare are taken as the same.
+
+**Files.**
+- `source/pos_link.py`: `other_product()` with `_name_words()`, `_weights()`,
+  `_same_word()`, `_squeezed()`; `PosLink.price_for()` (now also takes the product's
+  name and size), `PosLink.other_at()`, `PosLink.others_count()`, one more line in
+  `status_lines()`. Standard library only (`difflib`, `re`).
+- `source/app_window.py`: `_pos_price()` (now given the product, not the barcode),
+  `_pos_other()`, `_pos_apply_price()`, `_pos_show_price_box()`,
+  `_pos_card_price_words()`, `_pos_other_item`.
+- `tests/test_pos_link.py` (`TestOtherProduct`, one more test in `TestPrices`),
+  `tests/test_pos_link_gui.py` (one more test in `TestWindowPaired`).
+- `USER_GUIDE.txt` ("PRICES WHILE LINKED"), `DEVELOPING.md` (the test table).
+
+**Labels.** No label changed; `label_renderer.py` and `barcode_engine.py` were not
+touched. Not paired, nothing here runs.
+
+**Undo.** `git revert` the U-031 commit: every product the POS knows prints the POS's
+price again.
 
 ---
 

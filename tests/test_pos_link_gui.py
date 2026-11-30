@@ -336,6 +336,53 @@ class TestWindowPaired(PosGuiTestCase):
         app._update_preview()
         self.assertNotIn("POS", app._card_details_var.get())
 
+    def test_another_product_at_the_code_keeps_its_own_price(self):
+        # U-031: at GUJRATI DAL's code the POS has another product altogether
+        app = self.app
+        self.register.items["315000"] = item("DEEP TANDOORI NAAN", 4800, size="")
+        app.pos.run_jobs({"prices"})
+        app._pos_show_news()
+        self.h.open_barcode(GUJRATI_DAL)
+        self.settle()
+        self.assertEqual(app._price_var.get(), "3.99")                 # its own price
+        self.assertFalse(app._price_entry.instate(["readonly"]))
+        self.assertEqual(app._pos_price_note.winfo_manager(), "pack")
+        self.assertIn("The POS has another product at this code: DEEP TANDOORI NAAN, 48.00.",
+                      app._pos_price_note_var.get())
+        self.assertIn("own price is printed", app._pos_price_note_var.get())
+        self.assertFalse(app._is_dirty())
+        app._update_preview()
+        self.assertIn("$3.99  (own price: the POS has another product at this code)",
+                      app._card_details_var.get())
+        shown = app._tree.item(app._tree.selection()[0], "values")
+        self.assertEqual(float(shown[3]), 3.99)                        # the list shows its own too
+        app._print_label_type("Barcode")
+        self.assertEqual(self.newest()["price"], 3.99)
+        self.assertEqual(app._price_var.get(), "3.99")
+        self.settle()                                                  # the print has gone to the POS
+
+        # put right at the POS (the item there is GUJRATI DAL again): its price is taken
+        self.register.items["315000"] = item("GUJRATI DAL", 449)
+        app.pos.run_jobs({"prices"})
+        app._pos_show_news()
+        self.assertEqual(app._price_var.get(), "4.49")
+        self.assertTrue(app._price_entry.instate(["readonly"]))
+        self.assertIn("comes from the POS", app._pos_price_note_var.get())
+        self.assertFalse(app._is_dirty())
+
+        # and when the POS's item becomes another product while this one is open
+        self.register.items["315000"] = item("GUJRATI DAL", 1599, size="5 LB")
+        app.pos.run_jobs({"prices"})
+        app._pos_show_news()
+        self.assertEqual(app._price_var.get(), "15.99")                # no size here to compare: the same product
+        self.register.items["315000"] = item("PAKORA", 1090, size="")
+        app.pos.run_jobs({"prices"})
+        app._pos_show_news()
+        self.assertEqual(app._price_var.get(), "3.99")                 # back to its own
+        self.assertFalse(app._price_entry.instate(["readonly"]))
+        self.assertIn("PAKORA, 10.90", app._pos_price_note_var.get())
+        self.assertFalse(app._is_dirty())
+
     def test_a_price_changed_at_the_pos_reaches_the_open_product(self):
         app = self.app
         self.h.open_barcode(GUJRATI_DAL)

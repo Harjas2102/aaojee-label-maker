@@ -11,6 +11,11 @@ the POS…) does anything in here happen:
     cannot be reached;
   * the fridge as the POS has it (GET /v1/dishes) is kept while the POS answers.
 
+A price the POS gives is not used when the POS's item at that code is plainly
+another product than this program's (another name, or the same name in another
+size): other_product(), U-031.  The product then keeps its own price and the
+screens say what the POS has.
+
 Rules that hold everywhere in this module:
 
   * Nothing here is on the path of a print.  Requests are made by the
@@ -38,10 +43,12 @@ Files beside the program (never in Git):
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import hmac
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -273,6 +280,88 @@ def _kept_prices(raw) -> dict:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Is the POS's item at a code plainly another product?  (U-031)
+# ──────────────────────────────────────────────────────────────────────────────
+# The two programs were filled in separately, and some codes mean one product
+# here and another at the POS.  For those the POS's price is not this product's
+# price, so it is not used.  Only names and sizes can be compared, so the test
+# is deliberately a loose one: a spelling, a brand in front, a word more or
+# less, 14 OZ against 1 LB are all "the same product".
+
+SAME_WORD = 0.8       # two words this alike are one word spelled twice (PAPRIKA / PEPRIKA)
+SAME_NAME = 0.8       # two names this alike, letters only, are one name (MATER SOYA WADI / MATTAR SOYA WADI)
+OTHER_SIZE = 1.25     # 14 OZ and 1 LB may be one package; 3 LB and 4 LB are not
+
+_WEIGHT = re.compile(r"(\d+(?:\.\d+)?|\.\d+)\s*(LBS?|OZ|GMS?|GRAMS?|G|KGS?)(?![A-Z])")
+_GRAMS = {"LB": 453.592, "OZ": 28.3495, "G": 1.0, "KG": 1000.0}
+_NOT_NAME_WORDS = frozenset({"LBS", "GMS", "KGS", "PCS", "PCE", "AND", "WITH"})
+
+
+def _weights(text) -> list[float]:
+    """Every weight written in *text*, in grams ("14 OZ (400 GM)" gives two)."""
+    found = []
+    for number, unit in _WEIGHT.findall(str(text or "").upper()):
+        try:
+            amount = float(number)
+        except ValueError:
+            continue
+        unit = ("LB" if unit.startswith("LB") else "KG" if unit.startswith("KG")
+                else "OZ" if unit == "OZ" else "G")
+        if amount > 0:
+            found.append(amount * _GRAMS[unit])
+    return found
+
+
+def _name_words(text) -> list[str]:
+    """The words of a product's name: capitals, weights taken out, and nothing
+    shorter than three letters (LB, OZ, "&", a stray letter)."""
+    text = _WEIGHT.sub(" ", str(text or "").upper())
+    return [w for w in re.findall(r"[A-Z]+", text) if len(w) >= 3 and w not in _NOT_NAME_WORDS]
+
+
+def _squeezed(word: str) -> str:
+    """*word* with a letter written twice written once: DAAL and DAL, CHANNA and
+    CHANA, MOUSSE and MOOSE are spelled every which way."""
+    return re.sub(r"(.)\1+", r"\1", word)
+
+
+def _same_word(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    short, long = (a, b) if len(a) <= len(b) else (b, a)
+    if long.startswith(short) or (len(short) >= 4 and short in long):
+        return True                     # VEG / VEGETABLE, JAMUN / GULABJAMUN
+    return difflib.SequenceMatcher(None, _squeezed(a), _squeezed(b)).ratio() >= SAME_WORD
+
+
+def _all_found(few: list[str], many: list[str]) -> bool:
+    return all(any(_same_word(x, y) for y in many) for x in few)
+
+
+def other_product(name, size, pos_name, pos_size) -> str:
+    """Why the POS's item (*pos_name*, *pos_size*) is plainly another product than
+    this program's (*name*, *size*): "name", "size", or "" when it may well be
+    the same one.  A name or a size that is missing on either side says nothing."""
+    mine, theirs = _name_words(name), _name_words(pos_name)
+    if mine and theirs:
+        if len(mine) < len(theirs):
+            same = _all_found(mine, theirs)
+        elif len(theirs) < len(mine):
+            same = _all_found(theirs, mine)
+        else:
+            same = _all_found(mine, theirs) or _all_found(theirs, mine)
+        if not same:
+            same = (difflib.SequenceMatcher(None, _squeezed("".join(mine)),
+                                            _squeezed("".join(theirs))).ratio() >= SAME_NAME)
+        if not same:
+            return "name"
+    here, there = _weights(f"{name or ''} {size or ''}"), _weights(f"{pos_name or ''} {pos_size or ''}")
+    if here and there and all(max(x, y) / min(x, y) > OTHER_SIZE for x in here for y in there):
+        return "size"
+    return ""
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # The one function that touches the network (tests replace it)
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -387,6 +476,7 @@ class PosLink:
         self.version = 0                    # goes up whenever something above changes
         self.prices_version = 0             # goes up whenever a kept price changes
         self.retry_seconds = RETRY_SECONDS
+        self._others_counted: tuple | None = None    # (prices_version, clock, how many): see others_count
 
         self._jobs: set[str] = set()
         self._codes: set[str] = set()
@@ -778,10 +868,47 @@ class PosLink:
                 self.version += 1
             self._save_cache()
 
-    def price_for(self, code: str) -> PosPrice | None:
+    def price_for(self, code: str, name: str | None = None, size: str = "") -> PosPrice | None:
         """The price the POS last gave for *code*, or None: not paired, a code the
         POS does not know, an item sold by weight (its POS price is per pound, not
-        for the package), or an item with no price in the POS."""
+        for the package), or an item with no price in the POS.
+
+        With *name* (and *size*), this program's own for the product, also None
+        when the POS's item at that code is plainly another product (U-031): its
+        price is then not this product's.  other_at() says what the POS has."""
+        found = self._pos_item(code)
+        if found is None or (name is not None
+                             and other_product(name, size, found.name, found.size)):
+            return None
+        return found
+
+    def other_at(self, code: str, name: str, size: str = "") -> PosPrice | None:
+        """The POS's item at *code* when it is plainly another product than *name* /
+        *size* (so its price is not used), else None."""
+        found = self._pos_item(code)
+        if found is None or not other_product(name, size, found.name, found.size):
+            return None
+        return found
+
+    def others_count(self) -> int:
+        """How many products keep their own price because the POS has another
+        product at their code.  Counted again when a price changed, and at most
+        every half minute (the products themselves may have been edited)."""
+        with self._lock:
+            kept, version = self._others_counted, self.prices_version
+        now = self._clock()
+        if kept is not None and kept[0] == version and now - kept[1] < 30:
+            return kept[2]
+        with self._db() as conn:
+            rows = conn.execute("SELECT barcode_number, name, size FROM products "
+                                "WHERE deleted_at IS NULL AND barcode_number <> ''").fetchall()
+        count = sum(1 for code, name, size in rows
+                    if self.other_at(code, name or "", size or "") is not None)
+        with self._lock:
+            self._others_counted = (version, now, count)
+        return count
+
+    def _pos_item(self, code: str) -> PosPrice | None:
         code = str(code or "").strip()
         if not code:
             return None
@@ -975,6 +1102,14 @@ class PosLink:
                          f"{waiting} print{'s are' if waiting != 1 else ' is'} waiting to be sent.")
         except sqlite3.Error as e:
             lines.append(f"The print history could not be read ({e}).")
+        try:
+            others = self.others_count()
+            if others:
+                lines.append(f"{others} product{'s keep their' if others != 1 else ' keeps its'} "
+                             "own price: the POS has another product at "
+                             f"{'their codes' if others != 1 else 'its code'}.")
+        except sqlite3.Error:
+            pass
         if no_item:
             lines.append("The POS has no item for: " + ", ".join(no_item)
                          + " (it keeps a list for the owner).")
