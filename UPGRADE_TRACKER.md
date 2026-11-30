@@ -1963,6 +1963,12 @@ VADA, since moved to the Trash. For the other 396 the POS's price is printed as 
 **Labels.** No label changed; `label_renderer.py` and `barcode_engine.py` were not
 touched. Not paired, nothing here runs.
 
+**Tested (automatic, on GitHub).** Run 46375434867 of commit `cf48532`, 2026-11-30:
+186 tests passed (1 skipped, as before), all 7,158 label renders identical to the commit
+before, and the `.exe` built. The tests passed on the first run. **Not tested:** the
+new note on a real screen, and the real POS's answers (the rule was checked against the
+store's data only through the port described above).
+
 **Undo.** `git revert` the U-031 commit: every product the POS knows prints the POS's
 price again.
 
